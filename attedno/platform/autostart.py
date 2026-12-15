@@ -1,0 +1,296 @@
+"""XDG Desktop Entry, systemd user service, GNOME Extension installer, and zipapp assets."""
+
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+import sys
+import zipfile
+from pathlib import Path
+
+from ..constants import APP_DISPLAY_NAME, APP_SLUG, xdg_data_dir
+
+EXTENSION_UUID = "attedno@1337.ma"
+SYSTEMD_UNIT_NAME = "attedno.service"
+
+
+def installed_pyz_path() -> Path:
+    return xdg_data_dir() / "1337-attedno.pyz"
+
+
+def _repo_root() -> Path | None:
+    candidate = Path(__file__).resolve().parent.parent.parent
+    if (candidate / "attedno" / "__main__.py").is_file():
+        return candidate
+    return None
+
+
+def install_runtime_bundle() -> Path:
+    """Install an executable standalone bundle under ~/.local/share/1337-attedno-widget/1337-attedno.pyz and ~/.local/bin/attedno."""
+    dest_pyz = installed_pyz_path()
+    dest_pyz.parent.mkdir(parents=True, exist_ok=True)
+
+    current = Path(sys.argv[0]).resolve() if sys.argv else None
+    if current and current.is_file() and current.name.endswith(".pyz") and zipfile.is_zipfile(current):
+        if current != dest_pyz:
+            shutil.copy2(current, dest_pyz)
+    else:
+        root = _repo_root()
+        if root is not None:
+            dist_pyz = root / "dist" / "1337-attedno.pyz"
+            build_script = root / "scripts" / "build_pyz.py"
+            if not dist_pyz.exists() and build_script.is_file():
+                subprocess.run([sys.executable, str(build_script)], check=False, capture_output=True)
+            if dist_pyz.is_file():
+                shutil.copy2(dist_pyz, dest_pyz)
+
+    if dest_pyz.exists():
+        os.chmod(dest_pyz, 0o755)
+        bin_dir = Path.home() / ".local" / "bin"
+        bin_dir.mkdir(parents=True, exist_ok=True)
+        cli_link = bin_dir / "attedno"
+        cli_link.write_text(f'#!/usr/bin/env bash\nexec python3 "{dest_pyz}" "$@"\n', encoding="utf-8")
+        os.chmod(cli_link, 0o755)
+        return dest_pyz
+
+    return Path(sys.executable)
+
+
+def resolve_exec_command() -> str:
+    """Resolve an absolute working Exec command independent of working directory."""
+    pyz = installed_pyz_path()
+    if pyz.is_file():
+        return f"{sys.executable} {pyz}"
+    if sys.argv and sys.argv[0].endswith(".pyz"):
+        return f"{sys.executable} {Path(sys.argv[0]).resolve()}"
+    root = _repo_root()
+    if root is not None:
+        return f"env PYTHONPATH={root} {sys.executable} -m attedno"
+    if shutil.which("attedno"):
+        return "attedno"
+    return f"{sys.executable} -m attedno"
+
+
+def extract_zipapp_assets() -> Path | None:
+    """When running inside a .pyz archive, extract assets/ and extension/ into ~/.local/share/1337-attedno-widget/."""
+    archive = Path(sys.argv[0]).resolve() if sys.argv else None
+    if not archive or not archive.is_file() or not zipfile.is_zipfile(archive):
+        return None
+    dest = xdg_data_dir()
+    dest.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(archive, "r") as zf:
+        for member in zf.namelist():
+            if not (member.startswith("assets/") or member.startswith("extension/")) or member.endswith("/"):
+                continue
+            out_path = dest / member
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_bytes(zf.read(member))
+    return dest
+
+
+def _locate_extension_source() -> Path | None:
+    repo_ext = Path(__file__).resolve().parent.parent.parent / "extension" / EXTENSION_UUID
+    if repo_ext.is_dir():
+        return repo_ext
+    extract_zipapp_assets()
+    data_ext = xdg_data_dir() / "extension" / EXTENSION_UUID
+    if data_ext.is_dir():
+        return data_ext
+    return None
+
+
+def install_gnome_extension(enable: bool = True) -> Path | None:
+    """Install the native GNOME Shell top-bar extension into ~/.local/share/gnome-shell/extensions/."""
+    src = _locate_extension_source()
+    if src is None:
+        return None
+    ext_root = (
+        Path(os.environ.get("XDG_DATA_HOME") or (Path.home() / ".local/share"))
+        / "gnome-shell"
+        / "extensions"
+        / EXTENSION_UUID
+    )
+    if ext_root.exists():
+        shutil.rmtree(ext_root)
+    ext_root.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(src, ext_root)
+
+    if enable:
+        enabled_ok = False
+        if shutil.which("gnome-extensions"):
+            res = subprocess.run(
+                ["gnome-extensions", "enable", EXTENSION_UUID],
+                check=False,
+                capture_output=True,
+            )
+            enabled_ok = res.returncode == 0
+        if not enabled_ok:
+            try:
+                from gi.repository import Gio
+
+                settings = Gio.Settings.new("org.gnome.shell")
+                current = list(settings.get_strv("enabled-extensions"))
+                if EXTENSION_UUID not in current:
+                    current.append(EXTENSION_UUID)
+                    settings.set_strv("enabled-extensions", current)
+                Gio.Settings.sync()
+            except Exception:
+                pass
+    return ext_root
+
+
+def is_gnome_extension_enabled() -> bool:
+    """Return True if gnome-extensions reports attedno@1337.ma as enabled."""
+    if not shutil.which("gnome-extensions"):
+        return False
+    try:
+        res = subprocess.run(
+            ["gnome-extensions", "list", "--enabled"],
+            capture_output=True,
+            text=True,
+            timeout=1.5,
+            check=False,
+        )
+        return EXTENSION_UUID in res.stdout.splitlines()
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def desktop_entry_content(autostart: bool = False) -> str:
+    exec_cmd = resolve_exec_command()
+    lines = [
+        "[Desktop Entry]",
+        "Type=Application",
+        "Version=1.0",
+        f"Name={APP_DISPLAY_NAME}",
+        "Comment=notch | 1337 — Attendo & 42 Logtime top-bar indicator",
+        f"Exec={exec_cmd}",
+        "Terminal=false",
+        "Categories=Utility;Development;",
+        "StartupNotify=false",
+    ]
+    if autostart:
+        lines.append("X-GNOME-Autostart-enabled=true")
+    return "\n".join(lines) + "\n"
+
+
+def install_systemd_service(enable: bool = True) -> Path | None:
+    """Install & start systemd --user service so attedno runs automatically without a terminal."""
+    if not shutil.which("systemctl"):
+        return None
+    unit_dir = Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config")) / "systemd" / "user"
+    unit_dir.mkdir(parents=True, exist_ok=True)
+    unit_path = unit_dir / SYSTEMD_UNIT_NAME
+    exec_cmd = resolve_exec_command()
+
+    unit_text = f"""[Unit]
+Description=notch | 1337 — Attendo & 42 Logtime Top-Bar Service
+After=graphical-session.target dbus.service
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart={exec_cmd}
+Restart=on-failure
+RestartSec=3
+Environment=GDK_BACKEND=x11
+
+[Install]
+WantedBy=graphical-session.target
+"""
+    unit_path.write_text(unit_text, encoding="utf-8")
+    subprocess.run(["systemctl", "--user", "daemon-reload"], check=False, capture_output=True)
+    if enable:
+        subprocess.run(
+            ["systemctl", "--user", "enable", "--now", SYSTEMD_UNIT_NAME],
+            check=False,
+            capture_output=True,
+        )
+        subprocess.run(
+            ["systemctl", "--user", "restart", SYSTEMD_UNIT_NAME],
+            check=False,
+            capture_output=True,
+        )
+    else:
+        subprocess.run(
+            ["systemctl", "--user", "disable", "--now", SYSTEMD_UNIT_NAME],
+            check=False,
+            capture_output=True,
+        )
+    return unit_path
+
+
+SHORTCUT_LABELS: dict[str, str] = {
+    "<Alt>space": "Alt + Space",
+    "<Shift>space": "Shift + Space",
+    "<Super>space": "Super + Space",
+}
+
+
+def format_shortcut_label(binding: str) -> str:
+    return SHORTCUT_LABELS.get(binding, "Alt + Space")
+
+
+def install_global_shortcut(binding: str = "<Alt>space") -> None:
+    """Register Alt+Space (or configured binding) GNOME custom shortcut to toggle the Notch."""
+    try:
+        from gi.repository import Gio
+
+        base_schema = "org.gnome.settings-daemon.plugins.media-keys"
+        item_schema = "org.gnome.settings-daemon.plugins.media-keys.custom-keybinding"
+        item_path = "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/attedno-toggle/"
+
+        media = Gio.Settings.new(base_schema)
+        paths = list(media.get_strv("custom-keybindings"))
+        if item_path not in paths:
+            paths.append(item_path)
+            media.set_strv("custom-keybindings", paths)
+
+        kb = Gio.Settings.new_with_path(item_schema, item_path)
+        kb.set_string("name", "Toggle notch | 1337")
+        kb.set_string(
+            "command",
+            "gdbus call --session --dest org.attedno.Service --object-path /org/attedno/Service --method org.attedno.Service.ToggleNotch",
+        )
+        kb.set_string("binding", binding)
+        Gio.Settings.sync()
+    except Exception:
+        pass
+
+
+def install_desktop_entries(enable_autostart: bool = True) -> tuple[Path, Path | None]:
+    """Install runtime bundle, .desktop entries, global shortcut, and systemd --user autostart."""
+    install_runtime_bundle()
+    try:
+        from ..config import load_config
+
+        binding = load_config().shortcut_binding
+    except Exception:
+        binding = "<Alt>space"
+    install_global_shortcut(binding)
+    apps_dir = Path(os.environ.get("XDG_DATA_HOME") or (Path.home() / ".local/share")) / "applications"
+    apps_dir.mkdir(parents=True, exist_ok=True)
+    app_file = apps_dir / f"{APP_SLUG}.desktop"
+    app_file.write_text(desktop_entry_content(autostart=False), encoding="utf-8")
+
+    if shutil.which("desktop-file-validate"):
+        subprocess.run(["desktop-file-validate", str(app_file)], check=False, capture_output=True)
+
+    auto_dir = Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config")) / "autostart"
+    auto_file = auto_dir / f"{APP_SLUG}.desktop"
+    if enable_autostart:
+        auto_dir.mkdir(parents=True, exist_ok=True)
+        auto_file.write_text(desktop_entry_content(autostart=True), encoding="utf-8")
+        install_systemd_service(enable=True)
+        return app_file, auto_file
+
+    if auto_file.exists():
+        auto_file.unlink()
+    install_systemd_service(enable=False)
+    return app_file, None
+
+
+def sync_autostart_setting(enabled: bool) -> None:
+    """Enable or disable the GNOME autostart desktop entry and systemd user service."""
+    install_desktop_entries(enable_autostart=enabled)

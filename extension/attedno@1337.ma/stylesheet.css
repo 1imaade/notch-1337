@@ -1,0 +1,321 @@
+/* 3-State Dynamic Notch (Top Bar -> Hover Strip -> Click 2-Column Sheet) for GNOME Shell */
+
+.attedno-panel-box {
+    spacing: 6px;
+    padding: 0 5px;
+}
+
+.attedno-panel-clock {
+    font-size: 12.5px;
+    font-weight: 700;
+    font-feature-settings: "tnum";
+}
+
+.attedno-panel-eta {
+    font-size: 11px;
+    font-weight: 600;
+    color: rgba(255, 255, 255, 0.72);
+    font-feature-settings: "tnum";
+}
+
+.attedno-panel-locked {
+    color: #F5B041;
+}
+
+.attedno-panel-done {
+    color: #34D399;
+}
+
+.attedno-notch-expanded {
+    width: 452px;
+    background-color: #000000;
+    border-top-width: 0px;
+    border-left: 1px solid rgba(255, 255, 255, 0.11);
+    border-right: 1px solid rgba(255, 255, 255, 0.11);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 0px 0px 24px 24px;
+    padding: 12px 16px 14px 16px;
+    spacing: 10px;
+    box-shadow: 0 22px 54px rgba(0, 0, 0, 0.78);
+}
+
+.attedno-notch-expanded.profile-bg {
+    background-color: transparent;
+    border-left: 1px solid rgba(255, 255, 255, 0.20);
+    border-right: 1px solid rgba(255, 255, 255, 0.20);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.22);
+}
+
+.attedno-notch-expanded.profile-bg .attedno-tab-btn {
+    color: rgba(255, 255, 255, 0.78);
+}
+
+.attedno-notch-expanded.profile-bg .attedno-tab-btn.active {
+    background-color: transparent;
+    color: #FFFFFF;
+}
+
+.attedno-notch-expanded.profile-bg .attedno-status-chip,
+.attedno-notch-expanded.profile-bg .attedno-dot-btn {
+    background-color: rgba(0, 0, 0, 0.24);
+    border-color: rgba(255, 255, 255, 0.22);
+}
+
+.attedno-left-card,
+.attedno-tab-card {
+    background-color: transparent;
+    border: none;
+    padding: 6px 2px 2px 2px;
+    spacing: 7px;
+}
+
+.attedno-tab-btn {
+    border-radius: 8px;
+    padding: 4px 8px;
+    font-size: 11px;
+    font-weight: 600;
+    color: rgba(255, 255, 255, 0.56);
+    background-color: transparent;
+    transition-property: color;
+    transition-duration: 140ms;
+}
+
+.attedno-tab-indicator {
+    border-radius: 8px;
+    background-color: rgba(255, 255, 255, 0.14);
+}
+
+.attedno-notch-expanded.profile-bg .attedno-tab-indicator {
+    background-color: rgba(255, 255, 255, 0.22);
+}
+
+.attedno-tab-btn:hover {
+    color: #FFFFFF;
+}
+
+.attedno-tab-btn.active {
+    background-color: transparent;
+    color: #FFFFFF;
+}
+
+.attedno-avatar {
+    width: 64px;
+    height: 64px;
+    border-radius: 999px;
+    border: 1.5px solid rgba(255, 255, 255, 0.42);
+    background-color: #F7F5EE;
+    color: #0D253F;
+    font-size: 20px;
+    font-weight: 700;
+}
+
+.attedno-profile-mesh {
+    padding: 6px 2px 2px 2px;
+}
+
+.attedno-profile-name {
+    font-size: 17px;
+    font-weight: 700;
+    color: #FFFFFF;
+    letter-spacing: -0.3px;
+}
+
+.attedno-profile-sub {
+    font-size: 11.5px;
+    font-weight: 500;
+    color: rgba(255, 255, 255, 0.86);
+    font-feature-settings: "tnum";
+}
+
+.attedno-profile-stat {
+    font-size: 15px;
+    font-weight: 700;
+    color: #FFFFFF;
+    font-feature-settings: "tnum";
+}
+
+.attedno-outline-pill {
+    background-color: rgba(255, 255, 255, 0.10);
+    border: 1px solid rgba(255, 255, 255, 0.56);
+    border-radius: 999px;
+    height: 34px;
+    padding: 0 14px;
+    font-size: 12px;
+    font-weight: 600;
+    color: #FFFFFF;
+}
+
+.attedno-outline-pill:hover {
+    background-color: rgba(255, 255, 255, 0.18);
+}
+
+.attedno-outline-circle {
+    background-color: rgba(255, 255, 255, 0.10);
+    border: 1px solid rgba(255, 255, 255, 0.56);
+    border-radius: 999px;
+    width: 34px;
+    height: 34px;
+    padding: 0;
+    color: #FFFFFF;
+}
+
+.attedno-outline-circle:hover {
+    background-color: rgba(255, 255, 255, 0.18);
+}
+
+.attedno-white-cta {
+    background-color: #FFFFFF;
+    border-radius: 999px;
+    padding: 5px;
+    height: 44px;
+}
+
+.attedno-white-cta:hover {
+    background-color: #E8E8EC;
+}
+
+.attedno-white-cta-label {
+    font-size: 13px;
+    font-weight: 600;
+    color: #090A0D;
+}
+
+.attedno-black-circle {
+    background-color: #050507;
+    border-radius: 999px;
+    width: 34px;
+    height: 34px;
+    color: #FFFFFF;
+}
+
+.attedno-status-chip {
+    background-color: rgba(255, 255, 255, 0.08);
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    border-radius: 999px;
+    padding: 3px 10px;
+    font-size: 11px;
+    font-weight: 600;
+    color: #FFFFFF;
+}
+
+.attedno-demo-chip {
+    background-color: rgba(255, 107, 53, 0.16);
+    border: 1px solid rgba(255, 107, 53, 0.36);
+    color: #FFB296;
+}
+
+.attedno-demo-chip:hover {
+    background-color: rgba(255, 107, 53, 0.28);
+}
+
+.attedno-locked-chip {
+    background-color: rgba(245, 176, 65, 0.16);
+    border: 1px solid rgba(245, 176, 65, 0.36);
+    color: #FCD385;
+}
+
+.attedno-dot-btn {
+    border-radius: 999px;
+    padding: 6px;
+    background-color: rgba(255, 255, 255, 0.09);
+    color: #FFFFFF;
+}
+
+.attedno-dot-btn:hover {
+    background-color: rgba(255, 255, 255, 0.18);
+}
+
+.attedno-blue-btn {
+    background-color: #1D82FF;
+    border-radius: 999px;
+    padding: 5px 11px;
+    font-size: 11px;
+    font-weight: 700;
+    color: #FFFFFF;
+}
+
+.attedno-blue-btn:hover {
+    background-color: #3692FF;
+}
+
+.attedno-blue-circle {
+    background-color: #1D82FF;
+    border-radius: 999px;
+    padding: 7px;
+    color: #FFFFFF;
+}
+
+.attedno-dark-pill {
+    background-color: rgba(255, 255, 255, 0.10);
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    border-radius: 999px;
+    padding: 7px 12px;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: #FFFFFF;
+    transition-duration: 140ms;
+}
+
+.attedno-dark-pill:hover {
+    background-color: rgba(255, 255, 255, 0.17);
+}
+
+.attedno-dark-pill:active {
+    background-color: rgba(255, 255, 255, 0.24);
+}
+
+.attedno-off-active {
+    background-color: rgba(163, 230, 53, 0.22);
+    border: 1px solid rgba(163, 230, 53, 0.48);
+    color: #ECFCCB;
+}
+
+.attedno-hero-clock {
+    font-size: 29px;
+    font-weight: 700;
+    color: #FFFFFF;
+    font-feature-settings: "tnum";
+    letter-spacing: -0.6px;
+}
+
+.attedno-credit-pill {
+    background-color: rgba(255, 255, 255, 0.075);
+    border: 1px solid rgba(255, 255, 255, 0.10);
+    border-radius: 999px;
+    padding: 3px 9px;
+    font-size: 10.5px;
+    font-weight: 600;
+    color: rgba(255, 255, 255, 0.84);
+    font-feature-settings: "tnum";
+}
+
+.attedno-headline {
+    font-size: 13.5px;
+    font-weight: 700;
+    color: #FFFFFF;
+    font-feature-settings: "tnum";
+}
+
+.attedno-sub {
+    font-size: 11px;
+    color: rgba(255, 255, 255, 0.60);
+    font-feature-settings: "tnum";
+}
+
+.attedno-row-item {
+    border-radius: 8px;
+    padding: 4px 6px;
+    spacing: 8px;
+}
+
+.attedno-row-item:hover {
+    background-color: rgba(255, 255, 255, 0.06);
+}
+
+.attedno-stat-card {
+    background-color: rgba(255, 255, 255, 0.075);
+    border: 1px solid rgba(255, 255, 255, 0.10);
+    border-radius: 16px;
+    padding: 9px 11px;
+    spacing: 4px;
+}

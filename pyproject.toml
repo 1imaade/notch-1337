@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "1337-attedno-widget"
+version = "1.0.0"
+description = "Standalone Obsidian Liquid Glass GNOME Top-Bar & Desktop Widget for 1337 Attendo and 42 Logtime"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = []
+
+[project.scripts]
+1337-attedno = "attedno.__main__:main"
+attedno = "attedno.__main__:main"
+
+[tool.setuptools.packages.find]
+include = ["attedno*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

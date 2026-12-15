@@ -1,0 +1,16 @@
+{
+  "uuid": "attedno@1337.ma",
+  "name": "notch | 1337",
+  "description": "notch | 1337 — minimalist Dynamic Notch & top-bar tracker for 1337 Attendo & 42 Logtime.",
+  "version": 1,
+  "shell-version": [
+    "45",
+    "46",
+    "47",
+    "48",
+    "49",
+    "50",
+    "51"
+  ],
+  "url": "https://github.com/1imaade/1337-attedno-widget"
+}
