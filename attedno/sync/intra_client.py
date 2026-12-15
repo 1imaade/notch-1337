@@ -141,13 +141,9 @@ def parse_intra_profile_html(login: str, raw_html: str) -> IntraProfileInfo:
     )
 
 
-def fetch_intra_profile(login: str, session_cookie: str, timeout: float = 12.0) -> IntraProfileInfo:
-    """Fetch and parse student profile page directly from profile.intra.42.fr."""
-    if not session_cookie:
-        raise IntraAuthExpiredError("Missing _intra_42_session_production")
-    target = f"{INTRA_PROFILE_URL.rstrip('/')}/users/{login}" if login else INTRA_PROFILE_URL
+def _fetch_intra_html(url: str, session_cookie: str, timeout: float = 12.0) -> str:
     req = urllib.request.Request(
-        target,
+        url,
         headers={
             "Cookie": f"_intra_42_session_production={session_cookie}",
             "Accept": "text/html,application/xhtml+xml",
@@ -156,7 +152,8 @@ def fetch_intra_profile(login: str, session_cookie: str, timeout: float = 12.0) 
     )
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
-            if "signin" in str(resp.geturl()).lower() or "users/sign_in" in str(resp.geturl()).lower():
+            final_url = str(resp.geturl()).lower()
+            if "signin" in final_url or "users/sign_in" in final_url:
                 raise IntraAuthExpiredError("Intra session expired (redirected to sign_in)")
             body = resp.read().decode("utf-8", errors="replace")
     except urllib.error.HTTPError as exc:
@@ -165,7 +162,40 @@ def fetch_intra_profile(login: str, session_cookie: str, timeout: float = 12.0) 
         raise
     if "users/sign_in" in body and "cdn.intra.42.fr/users" not in body:
         raise IntraAuthExpiredError("Intra returned login page")
-    return parse_intra_profile_html(login, body)
+    return body
+
+
+def fetch_intra_profile(login: str, session_cookie: str, timeout: float = 12.0) -> IntraProfileInfo:
+    """Fetch and parse student profile page directly from profile.intra.42.fr."""
+    if not session_cookie:
+        raise IntraAuthExpiredError("Missing _intra_42_session_production")
+    target = f"{INTRA_PROFILE_URL.rstrip('/')}/users/{login}" if login else INTRA_PROFILE_URL
+    body = _fetch_intra_html(target, session_cookie, timeout=timeout)
+    info = parse_intra_profile_html(login, body)
+    # profile.intra.42.fr redirects to profile-v3 (client-side SPA); fall back to v2 navbar pages for avatar/login.
+    if not info.avatar_url:
+        for fallback_url in (
+            f"{INTRA_PROFILE_URL.rstrip('/')}/v3_early_access",
+            "https://projects.intra.42.fr/",
+        ):
+            try:
+                fb_body = _fetch_intra_html(fallback_url, session_cookie, timeout=timeout)
+            except IntraAuthExpiredError:
+                raise
+            except Exception:
+                continue
+            fb_info = parse_intra_profile_html(info.login or login, fb_body)
+            if fb_info.avatar_url or fb_info.display_name or fb_info.login:
+                return IntraProfileInfo(
+                    login=info.login or fb_info.login,
+                    display_name=info.display_name or fb_info.display_name,
+                    avatar_url=info.avatar_url or fb_info.avatar_url,
+                    level=info.level if info.level is not None else fb_info.level,
+                    cohort=info.cohort or fb_info.cohort,
+                    campus=info.campus or fb_info.campus,
+                    location=info.location or fb_info.location,
+                )
+    return info
 
 
 def cache_intra_avatar(

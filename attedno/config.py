@@ -53,6 +53,10 @@ def load_config(path: Path | None = None) -> AppConfig:
     if shortcut not in ("<Alt>space", "<Shift>space", "<Super>space"):
         shortcut = defaults.shortcut_binding
 
+    data_source = raw.get("data_source", defaults.data_source)
+    if data_source not in ("attendo", "fused"):
+        data_source = defaults.data_source
+
     off_days_raw = raw.get("off_weekdays", defaults.off_weekdays)
     off_weekdays = tuple(
         sorted({int(d) for d in off_days_raw if isinstance(d, (int, float)) and 0 <= int(d) <= 6})
@@ -98,6 +102,7 @@ def load_config(path: Path | None = None) -> AppConfig:
         shortcut_binding=shortcut,
         onboarding_completed=bool(raw.get("onboarding_completed", defaults.onboarding_completed)),
         simulate_mode=bool(raw.get("simulate_mode", defaults.simulate_mode)),
+        data_source=data_source,
     )
 
 

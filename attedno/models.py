@@ -13,6 +13,7 @@ BrowserChoice = Literal["auto", "firefox", "zen", "chrome", "brave", "chromium",
 AlertPosition = Literal["edges", "top", "bottom", "full"]
 PanelPosition = Literal["right", "center"]
 ShortcutBinding = Literal["<Alt>space", "<Shift>space", "<Super>space"]
+DataSource = Literal["attendo", "fused"]
 
 
 @dataclass(frozen=True)
@@ -130,6 +131,7 @@ class AppConfig:
     shortcut_binding: ShortcutBinding = "<Alt>space"
     onboarding_completed: bool = False
     simulate_mode: bool = False
+    data_source: DataSource = "attendo"
 
 
 @dataclass(frozen=True)

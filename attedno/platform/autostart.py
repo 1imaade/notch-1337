@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -100,6 +102,67 @@ def _locate_extension_source() -> Path | None:
     return None
 
 
+def _gnome_shell_major_version() -> int | None:
+    """Return the installed GNOME Shell major version (e.g. 42, 46), or None."""
+    if not shutil.which("gnome-shell"):
+        return None
+    try:
+        res = subprocess.run(
+            ["gnome-shell", "--version"],
+            capture_output=True,
+            text=True,
+            timeout=2.0,
+            check=False,
+        )
+        m = re.search(r"(\d+)(?:\.\d+)?", res.stdout or "")
+        return int(m.group(1)) if m else None
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+
+
+def _adapt_extension_for_legacy_gnome(ext_root: Path, major: int) -> None:
+    """Convert ESM extension.js and metadata.json to GNOME 42-44 legacy GJS format."""
+    meta_path = ext_root / "metadata.json"
+    if meta_path.is_file():
+        try:
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            versions = list(meta.get("shell-version") or [])
+            for v in ("42", "43", "44", str(major)):
+                if v not in versions:
+                    versions.insert(0, v)
+            meta["shell-version"] = versions
+            meta_path.write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
+        except (OSError, ValueError):
+            pass
+
+    ext_js = ext_root / "extension.js"
+    if ext_js.is_file():
+        src = ext_js.read_text(encoding="utf-8")
+        esm_header = (
+            "import Clutter from 'gi://Clutter';\n"
+            "import Gio from 'gi://Gio';\n"
+            "import GLib from 'gi://GLib';\n"
+            "import GObject from 'gi://GObject';\n"
+            "import St from 'gi://St';\n"
+            "import Cairo from 'gi://cairo';\n\n"
+            "import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';\n"
+            "import * as Main from 'resource:///org/gnome/shell/ui/main.js';\n"
+            "import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';\n"
+        )
+        legacy_header = (
+            "const { Clutter, Gio, GLib, GObject, St } = imports.gi;\n"
+            "const Cairo = imports.cairo;\n"
+            "const Main = imports.ui.main;\n"
+            "const PanelMenu = imports.ui.panelMenu;\n"
+        )
+        if esm_header in src:
+            src = src.replace(esm_header, legacy_header, 1)
+        src = src.replace("export default class AttendoExtension extends Extension {", "class AttendoExtension {", 1)
+        if "function init()" not in src:
+            src = src.rstrip() + "\n\nfunction init() {\n    return new AttendoExtension();\n}\n"
+        ext_js.write_text(src, encoding="utf-8")
+
+
 def install_gnome_extension(enable: bool = True) -> Path | None:
     """Install the native GNOME Shell top-bar extension into ~/.local/share/gnome-shell/extensions/."""
     src = _locate_extension_source()
@@ -115,6 +178,10 @@ def install_gnome_extension(enable: bool = True) -> Path | None:
         shutil.rmtree(ext_root)
     ext_root.parent.mkdir(parents=True, exist_ok=True)
     shutil.copytree(src, ext_root)
+
+    major = _gnome_shell_major_version()
+    if major is not None and major < 45:
+        _adapt_extension_for_legacy_gnome(ext_root, major)
 
     if enable:
         enabled_ok = False
@@ -247,12 +314,22 @@ def install_global_shortcut(binding: str = "<Alt>space") -> None:
             paths.append(item_path)
             media.set_strv("custom-keybindings", paths)
 
+        if binding == "<Alt>space":
+            wm = Gio.Settings.new("org.gnome.desktop.wm.keybindings")
+            wm_keys = list(wm.get_strv("activate-window-menu"))
+            if "<Alt>space" in wm_keys:
+                wm.set_strv("activate-window-menu", [k for k in wm_keys if k != "<Alt>space"])
+                Gio.Settings.sync()
+
         kb = Gio.Settings.new_with_path(item_schema, item_path)
         kb.set_string("name", "Toggle notch | 1337")
         kb.set_string(
             "command",
             "gdbus call --session --dest org.attedno.Service --object-path /org/attedno/Service --method org.attedno.Service.ToggleNotch",
         )
+        if kb.get_string("binding") == binding:
+            kb.set_string("binding", "")
+            Gio.Settings.sync()
         kb.set_string("binding", binding)
         Gio.Settings.sync()
     except Exception:

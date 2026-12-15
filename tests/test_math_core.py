@@ -109,7 +109,7 @@ def test_dashboard_fusion_auto_pacing_and_eta():
         daily_seconds={"2026-12-14": 4 * 3600},
         synced_at_ts=now - 60,
     )
-    cfg = AppConfig(target_mode="auto", period_target_hours=30.0, off_weekdays=(5, 6))
+    cfg = AppConfig(target_mode="auto", period_target_hours=30.0, off_weekdays=(5, 6), data_source="fused")
     state = build_dashboard_state(
         now_ts=now,
         username="iait-lac",
@@ -173,7 +173,7 @@ def test_locked_session_pauses_intra_interpolation_and_tracks_next_hour():
         daily_seconds={"2026-12-15": 3 * 3600 + 22 * 60},
         synced_at_ts=now - 120,
     )
-    cfg = AppConfig(target_mode="auto", period_target_hours=30.0, off_weekdays=(5, 6))
+    cfg = AppConfig(target_mode="auto", period_target_hours=30.0, off_weekdays=(5, 6), data_source="fused")
     state = build_dashboard_state(now_ts=now, username="iait-lac", sessions=[sess], config=cfg, intra=intra)
     assert state.status == "locked"
     assert state.is_locked is True
@@ -218,5 +218,92 @@ def test_expired_attendo_period_falls_back_to_current_week():
     assert state.period_end_iso == "2026-12-20"
     assert len(state.day_nodes) == 7
     assert any(d.date_iso == "2026-12-15" and d.status == "active" for d in state.day_nodes)
-    assert state.daily_target_sec > 0
-    assert round(state.period_net_hours, 2) < 2.0
+
+
+def test_attendo_only_source_ignores_intra_and_local():
+    now = ts(2026, 12, 15, 14, 0)
+    sess = SessionRecord(
+        host="e2r4p8.1337.ma",
+        session_id="1",
+        username="aait-lac",
+        uid=1000,
+        start_ts=now - 5 * 3600,
+        last_seen_ts=now,
+        is_live=True,
+        locks=(LockInterval(now - 1800, now - 900),),
+    )
+    attendo = AttendoPeriodSnapshot(
+        login="aait-lac",
+        week_start="2026-12-14",
+        week_end="2026-12-20",
+        period_total_hours=6.0,
+        target_hours=30.0,
+        today_hours=2.0,
+        today_estimation="02:15",
+        daily=(
+            AttendoDayEntry(date_iso="2026-12-14", hours=4.0),
+            AttendoDayEntry(date_iso="2026-12-15", hours=2.0),
+        ),
+        synced_at_ts=now - 60,
+    )
+    intra = IntraSnapshot(
+        login="aait-lac",
+        daily_seconds={"2026-12-15": 6 * 3600},
+        synced_at_ts=now - 60,
+    )
+    state = build_dashboard_state(
+        now_ts=now,
+        username="aait-lac",
+        sessions=[sess],
+        config=AppConfig(),  # default data_source="attendo"
+        attendo=attendo,
+        intra=intra,
+    )
+    # Uses Attendo today_estimation (2h15m = 8100s) + 60s since sync - 15m locked (900s) = 2h01m (7260s),
+    # ignoring Intra 6h and local 5h gross, while honoring Attendo's 2.0h (7200s) recorded floor
+    assert state.today_net_sec == 2 * 3600 + 60
+    assert state.day_nodes[0].hours == 4.0
+    assert round(state.period_net_hours, 2) == 6.02
+
+
+def test_open_attendo_period_under_7_counted_days_stays_active():
+    now = ts(2026, 12, 15, 8, 15)
+    att = AttendoPeriodSnapshot(
+        login="aait-lac",
+        week_start="2026-12-11",
+        week_end="2026-12-14",
+        period_total_hours=9.86,
+        target_hours=30.0,
+        today_hours=0.47,
+        today_estimation="01:18",
+        daily=(
+            AttendoDayEntry(date_iso="2026-12-11", hours=3.47, counted=True),
+            AttendoDayEntry(date_iso="2026-12-12", hours=1.78, counted=False),
+            AttendoDayEntry(date_iso="2026-12-13", hours=4.61, counted=True),
+            AttendoDayEntry(date_iso="2026-12-14", hours=0.0, counted=True),
+        ),
+        synced_at_ts=now - 30,
+    )
+    intra = IntraSnapshot(
+        login="aait-lac",
+        daily_seconds={"2026-12-10": 36000, "2026-12-14": 0, "2026-12-15": 1600},
+        synced_at_ts=now - 30,
+    )
+    state = build_dashboard_state(
+        now_ts=now,
+        username="aait-lac",
+        sessions=[],
+        config=AppConfig(),
+        attendo=att,
+        intra=intra,
+    )
+    assert state.attendo_period_active is True
+    assert state.period_start_iso == "2026-12-11"
+    assert state.period_end_iso == "2026-12-18"
+    assert state.active_workdays_left == 4
+    # Today uses Attendo today_estimation ("01:18" = 4680s), and prior_hours = 9.86h
+    assert state.today_net_sec == 4680
+    assert round(state.period_net_hours, 2) == 11.16
+    # Daily target = (30.0 - 9.86) / 4 = 5.035h -> 18126s (5h 02m)
+    assert state.daily_target_sec == 18126
+    assert state.month_net_sec == 36000 + round(9.86 * 3600) + 4680

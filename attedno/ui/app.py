@@ -30,6 +30,7 @@ from ..tracker.simulator import CampusSimulator
 from .notch_window import NotchWindow
 from .onboarding import OnboardingWindow
 from .preferences import PreferencesWindow
+from .top_bar_pill import TopBarPillWindow
 from .tray_indicator import TrayIndicator
 
 
@@ -67,6 +68,7 @@ class AttednoApp:
         self._ext_flash_ready: bool = False
 
         self._tray: TrayIndicator | None = None
+        self._bar_pill: TopBarPillWindow | None = None
         if not self._headless:
             self._tray = TrayIndicator(
                 on_open_popover=self.toggle_popover,
@@ -74,6 +76,14 @@ class AttednoApp:
                 on_open_login=self.open_login_window,
                 on_toggle_off_today=self.toggle_off_today,
                 on_open_prefs=self.open_preferences,
+                on_quit=self.quit,
+            )
+            self._bar_pill = TopBarPillWindow(
+                on_toggle_notch=self.toggle_popover,
+                on_sync_now=self.trigger_sync,
+                on_open_login=self.open_login_window,
+                on_open_prefs=self.open_preferences,
+                on_offset_changed=self._on_pill_offset_changed,
                 on_quit=self.quit,
             )
 
@@ -111,8 +121,13 @@ class AttednoApp:
             self._ext_flash_ready = False
         if self._tray:
             self._tray.set_extension_active(active)
+        if self._bar_pill:
+            self._bar_pill.set_extension_active(active)
         if self._prefs_win:
             self._prefs_win.update_runtime_status(state=self._latest_state, ext_active=active)
+
+    def _on_pill_offset_changed(self, offset_x: int) -> None:
+        self._on_config_changed(replace(self.config, pill_offset_x=offset_x))
 
     def _on_extension_flash_ready(self, ready: bool) -> None:
         self._ext_flash_ready = bool(ready)
@@ -187,6 +202,8 @@ class AttednoApp:
 
         if self._tray:
             self._tray.update_state(state, self.config)
+        if self._bar_pill:
+            self._bar_pill.update_state(state, self.config)
         if self._popover and self._popover.get_visible():
             self._popover.update_state(state, self.config)
         if self._prefs_win:
@@ -319,6 +336,7 @@ class AttednoApp:
                 on_toggle_off_today=self.toggle_off_today,
                 on_toggle_off_date=self.toggle_off_date,
                 on_exit_demo=lambda: self.set_simulate_mode(False),
+                on_visibility_changed=self._on_notch_visibility_changed,
             )
         if self._popover.get_visible():
             self._popover.hide_smooth()
@@ -326,6 +344,10 @@ class AttednoApp:
             if self._latest_state:
                 self._popover.update_state(self._latest_state, self.config)
             self._popover.show_mode("expanded")
+
+    def _on_notch_visibility_changed(self, visible: bool) -> None:
+        if self._bar_pill:
+            self._bar_pill.set_notch_open(visible)
 
     def toggle_off_today(self) -> None:
         self.toggle_off_date(casablanca_today_iso())
@@ -415,6 +437,9 @@ class AttednoApp:
         self._flash_ctrl.stop()
         if self._tick_timer:
             GLib.source_remove(self._tick_timer)
+        if self._bar_pill:
+            self._bar_pill.destroy()
+            self._bar_pill = None
         self._dbus.stop()
         self._idle_monitor.close()
         Gtk.main_quit()

@@ -1397,7 +1397,77 @@ def student_hash(seed_text: str) -> int:
     return h
 
 
-def notch_clip_path(cr: cairo.Context, w: float, h: float, br: float = 24.0) -> None:
+def notch_ear_path(
+    cr: cairo.Context,
+    w: float,
+    h: float,
+    ear: float = 14.0,
+    br: float = 22.0,
+    inset_y: float = 0.0,
+) -> None:
+    """Trace Apple-style Dynamic Notch path with top concave ears and rounded bottom corners."""
+    e = max(0.0, min(ear, w / 4.0, h / 2.5))
+    inner_w = max(4.0, w - 2.0 * e)
+    r = max(0.0, min(br, inner_w / 2.0, max(1.0, (h - inset_y) - e)))
+    k = 0.5522847498
+
+    cr.new_sub_path()
+    cr.move_to(0.0, inset_y)
+    cr.line_to(w, inset_y)
+    if e > 0.5:
+        cr.curve_to(w - e * k, inset_y, w - e, inset_y + e * (1.0 - k), w - e, inset_y + e)
+    else:
+        cr.line_to(w - e, inset_y)
+    cr.line_to(w - e, h - r)
+    if r > 0.5:
+        cr.arc(w - e - r, h - r, r, 0.0, math.pi / 2.0)
+    else:
+        cr.line_to(w - e, h)
+    cr.line_to(e + r, h)
+    if r > 0.5:
+        cr.arc(e + r, h - r, r, math.pi / 2.0, math.pi)
+    else:
+        cr.line_to(e, h)
+    cr.line_to(e, inset_y + e)
+    if e > 0.5:
+        cr.curve_to(e, inset_y + e * (1.0 - k), e * k, inset_y, 0.0, inset_y)
+    cr.close_path()
+
+
+def stroke_notch_ear_outline(
+    cr: cairo.Context,
+    w: float,
+    h: float,
+    ear: float = 14.0,
+    br: float = 22.0,
+) -> None:
+    """Stroke only the sides, concave top ears, and bottom edge (leaving the top seam borderless)."""
+    e = max(0.0, min(ear, w / 4.0, h / 2.5))
+    inner_w = max(4.0, w - 2.0 * e)
+    r = max(0.0, min(br, inner_w / 2.0, max(1.0, h - e)))
+    k = 0.5522847498
+    hb = h - 0.5
+
+    cr.new_sub_path()
+    cr.move_to(w - 0.5, 0.5)
+    if e > 0.5:
+        cr.curve_to(w - 0.5 - e * k, 0.5, w - e - 0.5, 0.5 + e * (1.0 - k), w - e - 0.5, 0.5 + e)
+    cr.line_to(w - e - 0.5, hb - r)
+    if r > 0.5:
+        cr.arc(w - e - 0.5 - r, hb - r, r, 0.0, math.pi / 2.0)
+    cr.line_to(e + 0.5 + r, hb)
+    if r > 0.5:
+        cr.arc(e + 0.5 + r, hb - r, r, math.pi / 2.0, math.pi)
+    cr.line_to(e + 0.5, 0.5 + e)
+    if e > 0.5:
+        cr.curve_to(e + 0.5, 0.5 + e * (1.0 - k), 0.5 + e * k, 0.5, 0.5, 0.5)
+    cr.stroke()
+
+
+def notch_clip_path(cr: cairo.Context, w: float, h: float, br: float = 24.0, ear: float = 0.0) -> None:
+    if ear > 0.5:
+        notch_ear_path(cr, w, h, ear=ear, br=br)
+        return
     r = min(br, w / 2.0, h / 2.0)
     cr.new_sub_path()
     cr.move_to(0.0, 0.0)
@@ -1416,6 +1486,7 @@ def paint_profile_mesh(
     seed_text: str,
     *,
     radius: float = 24.0,
+    ear: float = 0.0,
     top_flat: bool = True,
     alpha: float = 1.0,
     base_black: bool = True,
@@ -1431,7 +1502,7 @@ def paint_profile_mesh(
 
     cr.save()
     if top_flat:
-        notch_clip_path(cr, w, h, radius)
+        notch_clip_path(cr, w, h, radius, ear=ear)
     elif radius <= 0.1:
         cr.rectangle(0.0, 0.0, w, h)
     else:

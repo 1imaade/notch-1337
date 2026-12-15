@@ -111,15 +111,55 @@ def attendo_recorded_hours(logged_seconds: int) -> int:
     return max(0, (int(logged_seconds) + ATTENDO_ROUNDING_OFFSET_SEC) // 3600)
 
 
+def _is_attendo_period_active(
+    attendo: AttendoPeriodSnapshot | None,
+    today_d: date,
+) -> bool:
+    """Return True if Attendo snapshot represents the currently open period.
+
+    Attendo periods close after 7 counted days rather than a fixed Sunday, so an
+    in-progress period whose last recorded entry (`week_end`) was recent and has
+    fewer than 7 counted days is still the active period.
+    """
+    if not attendo or not attendo.week_start or not attendo.week_end:
+        return False
+    today_iso = today_d.isoformat()
+    if attendo.week_end >= today_iso:
+        return True
+    try:
+        we_d = date.fromisoformat(attendo.week_end)
+    except ValueError:
+        return False
+    counted_days = sum(1 for d in attendo.daily if d.counted)
+    return counted_days < 7 and 0 < (today_d - we_d).days <= 14
+
+
 def infer_period_bounds(
     today_d: date,
     attendo: AttendoPeriodSnapshot | None,
     period_start_weekday: int,
+    config: AppConfig | None = None,
 ) -> tuple[str, str]:
-    """Determine active period bounds (start_iso, end_iso), ignoring expired past periods."""
+    """Determine active period bounds (start_iso, end_iso), extending open <7-counted-day periods."""
     today_iso = today_d.isoformat()
-    if attendo and attendo.week_start and attendo.week_end and attendo.week_end >= today_iso:
-        return attendo.week_start, attendo.week_end
+    if _is_attendo_period_active(attendo, today_d):
+        assert attendo is not None
+        if attendo.week_end >= today_iso:
+            return attendo.week_start, attendo.week_end
+        counted_done = sum(1 for d in attendo.daily if d.counted and d.date_iso < today_iso)
+        remaining_needed = max(1, 7 - counted_done)
+        cur = today_d
+        found = 0
+        last_d = today_d
+        for _ in range(21):
+            off = is_day_off(cur, config) if config is not None else False
+            if not off:
+                found += 1
+                last_d = cur
+                if found >= remaining_needed:
+                    break
+            cur += timedelta(days=1)
+        return attendo.week_start, last_d.isoformat()
     delta = (today_d.weekday() - period_start_weekday) % 7
     start_d = today_d - timedelta(days=delta)
     end_d = start_d + timedelta(days=6)
@@ -183,34 +223,50 @@ def build_dashboard_state(
         intra_today_sec = intra.daily_seconds[today_iso]
 
     attendo_today_recorded_sec = int(round((attendo.today_hours if attendo else 0.0) * 3600))
+    attendo_period_active = _is_attendo_period_active(attendo, today_d)
+    use_attendo_only = config.data_source == "attendo" and attendo is not None and attendo_period_active
 
-    # Fused Today Gross & Net (Section 3.3 of ARCHITECTURE.md)
-    # Pause live interpolation whenever the seat is locked (locked time never counts).
-    fused_gross = local_gross
-    if intra_today_sec is not None:
-        elapsed_since_sync = (
-            max(0, int(now_ts - intra.synced_at_ts))
-            if (live_session and not is_locked)
-            else 0
-        )
-        intra_live_est = intra_today_sec + min(elapsed_since_sync, 300)
-        fused_gross = max(local_gross, intra_live_est)
-    elif attendo and attendo.today_estimation:
-        from .time_utils import parse_hms_duration
+    if use_attendo_only:
+        assert attendo is not None
+        if attendo.today_estimation:
+            from .time_utils import parse_hms_duration
 
-        est_sec = parse_hms_duration(attendo.today_estimation)
-        fused_gross = max(local_gross, est_sec)
+            est_sec = parse_hms_duration(attendo.today_estimation)
+            elapsed_since_sync = (
+                max(0, int(now_ts - attendo.synced_at_ts))
+                if (live_session and not is_locked)
+                else 0
+            )
+            fused_gross = est_sec + min(elapsed_since_sync, 300)
+            fused_net = max(attendo_today_recorded_sec, max(0, fused_gross - local_locked))
+        else:
+            fused_net = attendo_today_recorded_sec
+            fused_gross = fused_net + local_locked
+    else:
+        # Fused Today Gross & Net (Section 3.3 of ARCHITECTURE.md)
+        # Pause live interpolation whenever the seat is locked (locked time never counts).
+        fused_gross = local_gross
+        if intra_today_sec is not None:
+            elapsed_since_sync = (
+                max(0, int(now_ts - intra.synced_at_ts))
+                if (live_session and not is_locked)
+                else 0
+            )
+            intra_live_est = intra_today_sec + min(elapsed_since_sync, 300)
+            fused_gross = max(local_gross, intra_live_est)
+        elif attendo and attendo.today_estimation:
+            from .time_utils import parse_hms_duration
 
-    fused_net = max(0, fused_gross - local_locked)
-    if intra_today_sec is None:
-        fused_net = max(fused_net, attendo_today_recorded_sec)
+            est_sec = parse_hms_duration(attendo.today_estimation)
+            fused_gross = max(local_gross, est_sec)
+
+        fused_net = max(0, fused_gross - local_locked)
+        if intra_today_sec is None:
+            fused_net = max(fused_net, attendo_today_recorded_sec)
 
     # Period Bounds & Prior Days Fusion
-    attendo_period_active = bool(
-        attendo and attendo.week_start and attendo.week_end and attendo.week_end >= today_iso
-    )
     period_start_iso, period_end_iso = infer_period_bounds(
-        today_d, attendo, config.period_start_weekday
+        today_d, attendo, config.period_start_weekday, config
     )
     period_dates = date_range_inclusive(period_start_iso, period_end_iso)
 
@@ -229,7 +285,9 @@ def build_dashboard_state(
         d_iso = d.isoformat()
         off = is_day_off(d, config)
         if d < today_d:
-            if d_iso in attendo_daily_map:
+            if use_attendo_only:
+                hrs = attendo_daily_map.get(d_iso, 0.0)
+            elif d_iso in attendo_daily_map:
                 hrs = attendo_daily_map[d_iso]
             else:
                 d_s, d_e = day_bounds_ts(d)
@@ -309,14 +367,33 @@ def build_dashboard_state(
     if live_session is not None and not is_locked and not daily_reached and daily_remaining_sec > 0 and not today_off:
         eta_clock = format_eta_clock(now_ts + daily_remaining_sec)
 
-    # Week & Month aggregates
+    # Week & Month aggregates (combine prior days from Intra/Attendo with today's fused_net)
     week_start_d = today_d - timedelta(days=today_d.weekday())
     week_start_ts, _ = day_bounds_ts(week_start_d)
-    _, _, week_net = compute_window_totals(sessions, week_start_ts, now_ts, now_ts)
+    _, _, local_week_net = compute_window_totals(sessions, week_start_ts, now_ts, now_ts)
 
     month_start_d = today_d.replace(day=1)
     month_start_ts, _ = day_bounds_ts(month_start_d)
-    _, _, month_net = compute_window_totals(sessions, month_start_ts, now_ts, now_ts)
+    _, _, local_month_net = compute_window_totals(sessions, month_start_ts, now_ts, now_ts)
+
+    def _prior_window_sec(win_start_d: date) -> int:
+        total = 0
+        cur = win_start_d
+        while cur < today_d:
+            iso = cur.isoformat()
+            if intra and iso in intra.daily_seconds:
+                total += max(0, int(intra.daily_seconds[iso]))
+            elif iso in attendo_daily_map:
+                total += max(0, int(round(attendo_daily_map[iso] * 3600)))
+            else:
+                d_s, d_e = day_bounds_ts(cur)
+                _, _, d_net = compute_window_totals(sessions, d_s, d_e, now_ts)
+                total += d_net
+            cur += timedelta(days=1)
+        return total
+
+    week_net = max(local_week_net, _prior_window_sec(week_start_d) + fused_net)
+    month_net = max(local_month_net, _prior_window_sec(month_start_d) + fused_net)
 
     sparkline = compute_hourly_sparkline(sessions, today_d, now_ts)
     sorted_sessions = tuple(sorted(sessions, key=lambda s: s.start_ts, reverse=True)[:25])

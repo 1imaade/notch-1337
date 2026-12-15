@@ -30,8 +30,10 @@ from .brand_kit import (
     ProfileGlyph,
     TickRulerMeter,
     draw_1337_logo,
+    notch_ear_path,
     paint_profile_mesh,
     rounded_rect,
+    stroke_notch_ear_outline,
     student_hash,
 )
 
@@ -41,14 +43,11 @@ window, .glass-window {
 }
 
 .notch-surface {
-    background-color: #000000;
-    border-top: none;
-    border-left: 1px solid rgba(255, 255, 255, 0.12);
-    border-right: 1px solid rgba(255, 255, 255, 0.12);
-    border-bottom: 1px solid rgba(255, 255, 255, 0.14);
-    border-radius: 0px 0px 24px 24px;
-    box-shadow: 0 8px 18px rgba(0, 0, 0, 0.48);
-    padding: 12px 16px 14px 16px;
+    background-color: transparent;
+    background-image: none;
+    border: none;
+    box-shadow: none;
+    padding: 12px 28px 14px 28px;
     color: #FFFFFF;
     font-family: "SF Pro Display", "Inter", "Cantarell", "Noto Sans", sans-serif;
 }
@@ -56,9 +55,6 @@ window, .glass-window {
 .notch-surface.profile-bg {
     background-color: transparent;
     background-image: none;
-    border-left-color: rgba(255, 255, 255, 0.20);
-    border-right-color: rgba(255, 255, 255, 0.20);
-    border-bottom-color: rgba(255, 255, 255, 0.22);
 }
 
 .notch-surface.profile-bg .notch-tab-btn {
@@ -490,6 +486,7 @@ class NotchWindow(Gtk.Window):
         on_toggle_off_today: Callable[[], None],
         on_toggle_off_date: Callable[[str], None] | None = None,
         on_exit_demo: Callable[[], None] | None = None,
+        on_visibility_changed: Callable[[bool], None] | None = None,
     ) -> None:
         super().__init__(type=Gtk.WindowType.TOPLEVEL)
         install_notch_css()
@@ -499,9 +496,11 @@ class NotchWindow(Gtk.Window):
         self._on_toggle_off_today = on_toggle_off_today
         self._on_toggle_off_date = on_toggle_off_date
         self._on_exit_demo = on_exit_demo
+        self._on_visibility_changed = on_visibility_changed
         self._mode = "expanded"
         self._closing = False
         self._open_delay_id = 0
+        self._last_shown_mono = 0.0
         self._intro_timer = 0
         self._intro_start = 0.0
         self._intro_progress = 1.0
@@ -514,6 +513,7 @@ class NotchWindow(Gtk.Window):
         self._bg_anim_start = 0.0
         self._bg_anim_timer = 0
         self.connect("destroy", self._on_window_destroy)
+        self.connect("hide", lambda *_: self._notify_visibility(False))
 
         self.set_title("notch | 1337")
         self.set_decorated(False)
@@ -529,7 +529,7 @@ class NotchWindow(Gtk.Window):
             self.set_visual(screen.get_rgba_visual())
         self.connect("draw", self._clear_bg)
         self.connect("key-press-event", self._on_key)
-        self.connect("focus-out-event", lambda *_: (self.hide_smooth(), False)[1])
+        self.connect("focus-out-event", self._on_focus_out)
 
         self._root_stack = Gtk.Stack()
         self._root_stack.set_transition_type(
@@ -622,6 +622,30 @@ class NotchWindow(Gtk.Window):
             return True
         return False
 
+    def _notify_visibility(self, visible: bool) -> None:
+        if self._on_visibility_changed:
+            self._on_visibility_changed(visible)
+
+    def _on_focus_out(self, _w: Gtk.Widget, _ev: Gdk.EventFocus) -> bool:
+        if (time.monotonic() - self._last_shown_mono) < 0.30:
+            return False
+        self.hide_smooth()
+        return False
+
+    def _present_now(self) -> None:
+        win = self.get_window()
+        if win is not None:
+            try:
+                gi.require_version("GdkX11", "3.0")
+                from gi.repository import GdkX11
+
+                if isinstance(win, GdkX11.X11Window):
+                    self.present_with_time(GdkX11.x11_get_server_time(win))
+                    return
+            except Exception:
+                pass
+        self.present()
+
     def _step_tab(self, delta: int) -> None:
         order = ("now", "week", "stats", "sessions", "profile")
         cur = getattr(self, "_active_tab", "now")
@@ -658,13 +682,15 @@ class NotchWindow(Gtk.Window):
 
     def _build_intro_sheet(self) -> Gtk.Box:
         outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        outer.set_size_request(456, -1)
+        outer.set_size_request(480, -1)
         outer.set_margin_bottom(24)
-        outer.set_margin_start(24)
-        outer.set_margin_end(24)
+        outer.set_margin_start(12)
+        outer.set_margin_end(12)
 
         shell = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        shell.set_app_paintable(True)
         shell.get_style_context().add_class("notch-surface")
+        shell.connect("draw", self._draw_intro_shell)
 
         ev = Gtk.EventBox()
         ev.set_visible_window(False)
@@ -815,10 +841,10 @@ class NotchWindow(Gtk.Window):
 
     def _build_expanded_sheet(self) -> Gtk.Box:
         outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        outer.set_size_request(456, -1)
+        outer.set_size_request(480, -1)
         outer.set_margin_bottom(24)
-        outer.set_margin_start(24)
-        outer.set_margin_end(24)
+        outer.set_margin_start(12)
+        outer.set_margin_end(12)
 
         self._e_shell = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         self._e_shell.set_app_paintable(True)
@@ -1065,24 +1091,47 @@ class NotchWindow(Gtk.Window):
                     return True
         return False
 
-    def _draw_shell_surface(self, widget: Gtk.Widget, cr: cairo.Context) -> bool:
-        alpha = getattr(self, "_profile_bg_alpha", 0.0)
-        if alpha <= 0.004:
-            return False
+    def _paint_notch_shell_bg(self, widget: Gtk.Widget, cr: cairo.Context, alpha: float = 0.0) -> None:
         alloc = widget.get_allocation()
         w = float(alloc.width)
         h = float(alloc.height)
-        seed_txt = getattr(self, "_profile_login", "") or "student"
-        paint_profile_mesh(
-            cr,
-            w,
-            h,
-            seed_txt,
-            radius=24.0,
-            top_flat=True,
-            alpha=alpha,
-            base_black=True,
-        )
+        if w <= 4 or h <= 4:
+            return
+        ear = 14.0
+        br = 22.0
+        cr.save()
+        notch_ear_path(cr, w, h, ear=ear, br=br)
+        cr.set_source_rgb(0.0, 0.0, 0.0)
+        cr.fill()
+        cr.restore()
+
+        if alpha > 0.004:
+            seed_txt = getattr(self, "_profile_login", "") or "student"
+            paint_profile_mesh(
+                cr,
+                w,
+                h,
+                seed_txt,
+                radius=br,
+                ear=ear,
+                top_flat=True,
+                alpha=alpha,
+                base_black=False,
+            )
+
+        cr.save()
+        cr.set_line_width(1.0)
+        cr.set_source_rgba(1.0, 1.0, 1.0, 0.20 if alpha > 0.004 else 0.12)
+        stroke_notch_ear_outline(cr, w, h, ear=ear, br=br)
+        cr.restore()
+
+    def _draw_intro_shell(self, widget: Gtk.Widget, cr: cairo.Context) -> bool:
+        self._paint_notch_shell_bg(widget, cr, alpha=0.0)
+        return False
+
+    def _draw_shell_surface(self, widget: Gtk.Widget, cr: cairo.Context) -> bool:
+        alpha = getattr(self, "_profile_bg_alpha", 0.0)
+        self._paint_notch_shell_bg(widget, cr, alpha=alpha)
         return False
 
     def _build_profile_tab(self) -> Gtk.Box:
@@ -1314,6 +1363,8 @@ class NotchWindow(Gtk.Window):
             self._open_delay_id = 0
         self._closing = False
         self._mode = "expanded"
+        self._last_shown_mono = time.monotonic()
+        self._notify_visibility(True)
         play_brand_intro = (not instant) and self._animations_enabled() and (not self._intro_played)
         if not play_brand_intro:
             self._root_stack.set_visible_child_name("expanded")
@@ -1333,7 +1384,7 @@ class NotchWindow(Gtk.Window):
             self.show_all()
             self._sync_period_chip()
             self.move(x, y)
-            self.present()
+            self._present_now()
             self.move(x, y)
             return
 
@@ -1346,7 +1397,7 @@ class NotchWindow(Gtk.Window):
         self.show_all()
         self._sync_period_chip()
         self.move(x, y)
-        self.present()
+        self._present_now()
         self.move(x, y)
         if was_visible:
             self._revealer.set_reveal_child(True)

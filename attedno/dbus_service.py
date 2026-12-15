@@ -246,8 +246,12 @@ class AttendoDBusService:
             Gio.BusNameOwnerFlags.ALLOW_REPLACEMENT | Gio.BusNameOwnerFlags.REPLACE,
             self._on_bus_acquired,
             None,
-            None,
+            self._on_name_lost,
         )
+
+    def _on_name_lost(self, _conn: Gio.DBusConnection | None, _name: str) -> None:
+        # Exit cleanly when a newer instance replaces us on the session bus.
+        GLib.idle_add(lambda: (self._on_quit(), False)[1])
 
     def _on_bus_acquired(self, conn: Gio.DBusConnection, _name: str) -> None:
         self._connection = conn
