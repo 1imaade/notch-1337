@@ -1118,6 +1118,19 @@ class NotchWindow(Gtk.Window):
                 alpha=alpha,
                 base_black=False,
             )
+            fade_h = max(14.0, h * 0.08)
+            cr.save()
+            notch_ear_path(cr, w, h, ear=ear, br=br)
+            cr.clip()
+            top_grad = cairo.LinearGradient(0.0, 0.0, 0.0, fade_h)
+            top_grad.add_color_stop_rgba(0.0, 0.0, 0.0, 0.0, 1.0 * alpha)
+            top_grad.add_color_stop_rgba(0.35, 0.0, 0.0, 0.0, 0.72 * alpha)
+            top_grad.add_color_stop_rgba(0.68, 0.0, 0.0, 0.0, 0.28 * alpha)
+            top_grad.add_color_stop_rgba(1.0, 0.0, 0.0, 0.0, 0.0)
+            cr.set_source(top_grad)
+            cr.rectangle(0.0, 0.0, w, fade_h)
+            cr.fill()
+            cr.restore()
 
         cr.save()
         cr.set_line_width(1.0)
