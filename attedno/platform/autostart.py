@@ -102,6 +102,18 @@ def _locate_extension_source() -> Path | None:
     return None
 
 
+def locate_asset(filename: str) -> str:
+    """Resolve a bundled asset file path from repo checkout or extracted zipapp assets."""
+    repo_asset = Path(__file__).resolve().parent.parent.parent / "assets" / filename
+    if repo_asset.is_file():
+        return str(repo_asset)
+    extract_zipapp_assets()
+    data_asset = xdg_data_dir() / "assets" / filename
+    if data_asset.is_file():
+        return str(data_asset)
+    return ""
+
+
 def _gnome_shell_major_version() -> int | None:
     """Return the installed GNOME Shell major version (e.g. 42, 46), or None."""
     if not shutil.which("gnome-shell"):

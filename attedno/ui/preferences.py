@@ -21,6 +21,7 @@ from ..platform.autostart import (
     SHORTCUT_LABELS,
     install_gnome_extension,
     is_gnome_extension_enabled,
+    locate_asset,
 )
 from ..platform.idle_alert import SOUND_PRESETS, parse_hex_rgb
 from ..time_utils import casablanca_today_iso
@@ -32,6 +33,9 @@ from .brand_kit import (
 )
 
 WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+_AUTHOR_NAME = "Aimad Ait Lachgar"
+_AUTHOR_LOGIN = "aait-lac"
+_AUTHOR_GITHUB = "1imaade"
 
 
 class PreferencesWindow(Gtk.Window):
@@ -152,7 +156,7 @@ class PreferencesWindow(Gtk.Window):
             cr.set_source_rgb(7 / 255.0, 8 / 255.0, 11 / 255.0)
             cr.paint()
         if self._about_bg_alpha > 0.004:
-            seed = getattr(self, "_abt_intra_login", "") or "1imaade"
+            seed = _AUTHOR_LOGIN
             paint_profile_mesh(
                 cr,
                 w,
@@ -597,27 +601,21 @@ class PreferencesWindow(Gtk.Window):
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16)
         box.get_style_context().add_class("prefs-about-card")
 
-        self._abt_intra_login = (
-            self._state.username
-            if (self._state and self._state.username and not self._config.simulate_mode)
-            else (self._config.login_override.strip() or "aait-lac")
-        )
-
         self._abt_avatar = CircularAvatar(size=64)
         self._abt_avatar.set_halign(Gtk.Align.START)
         self._abt_avatar.set_profile(
-            self._state.avatar_path if self._state else "",
-            "Imad Ait Lachgar",
-            self._abt_intra_login,
+            locate_asset("author_avatar.jpg"),
+            _AUTHOR_NAME,
+            _AUTHOR_LOGIN,
         )
         box.pack_start(self._abt_avatar, False, False, 0)
 
         name_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
         name_col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
-        self._abt_name = Gtk.Label(label="Imad Ait Lachgar", xalign=0)
+        self._abt_name = Gtk.Label(label=_AUTHOR_NAME, xalign=0)
         self._abt_name.get_style_context().add_class("notch-profile-name")
         self._abt_handle = Gtk.Label(
-            label=f"@{self._abt_intra_login} · github.com/1imaade",
+            label=f"@{_AUTHOR_LOGIN} · github.com/{_AUTHOR_GITHUB}",
             xalign=0,
         )
         self._abt_handle.get_style_context().add_class("notch-profile-sub")
@@ -631,7 +629,7 @@ class PreferencesWindow(Gtk.Window):
         intra_btn.get_style_context().add_class("notch-outline-pill")
         intra_btn.connect(
             "clicked",
-            lambda *_: self._open_uri(f"https://profile.intra.42.fr/users/{self._abt_intra_login}"),
+            lambda *_: self._open_uri(f"https://profile.intra.42.fr/users/{_AUTHOR_LOGIN}"),
         )
 
         repo_btn = Gtk.Button()
@@ -656,8 +654,8 @@ class PreferencesWindow(Gtk.Window):
         stats_row.set_margin_top(4)
         stats_row.set_margin_bottom(4)
         self._abt_ver_col = self._about_stat_col("star", f"v{__version__}", APP_DISPLAY_NAME)
-        self._abt_intra_col = self._about_stat_col("card", f"@{self._abt_intra_login}", "42 Intra")
-        self._abt_gh_col = self._about_stat_col("campus", "@1imaade", "GitHub Owner")
+        self._abt_intra_col = self._about_stat_col("card", f"@{_AUTHOR_LOGIN}", "42 Intra")
+        self._abt_gh_col = self._about_stat_col("campus", f"@{_AUTHOR_GITHUB}", "GitHub Owner")
         stats_row.pack_start(self._abt_ver_col[0], True, True, 0)
         stats_row.pack_start(self._abt_intra_col[0], True, True, 0)
         stats_row.pack_start(self._abt_gh_col[0], True, True, 0)
@@ -665,7 +663,7 @@ class PreferencesWindow(Gtk.Window):
 
         cta_btn = Gtk.Button()
         cta_btn.get_style_context().add_class("notch-white-cta")
-        cta_btn.connect("clicked", lambda *_: self._open_uri("https://github.com/1imaade"))
+        cta_btn.connect("clicked", lambda *_: self._open_uri(f"https://github.com/{_AUTHOR_GITHUB}"))
 
         cta_inner = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
         circle = Gtk.Box()
@@ -710,15 +708,3 @@ class PreferencesWindow(Gtk.Window):
             a_txt = "Linked" if state.attendo_linked else "Not linked"
             self._intra_status_lbl.set_markup(f"<span foreground='{i_dot}'>●</span> 42 Intra: {i_txt}")
             self._att_status_lbl.set_markup(f"<span foreground='{a_dot}'>●</span> Attendo: {a_txt}")
-
-            login_txt = (
-                state.username
-                if (state.username and not self._config.simulate_mode)
-                else (self._config.login_override.strip() or state.username or "aait-lac")
-            )
-            self._abt_intra_login = login_txt
-            self._abt_avatar.set_profile(state.avatar_path, state.display_name or "Imad Ait Lachgar", login_txt)
-            self._abt_handle.set_text(f"@{login_txt} · github.com/1imaade")
-            self._abt_intra_col[1].set_text(f"@{login_txt}")
-            if self._active_tab == "about":
-                self.queue_draw()

@@ -8,7 +8,7 @@ from pathlib import Path
 APP_ID = "ma.1337.attedno-widget"
 APP_SLUG = "1337-attedno-widget"
 APP_DISPLAY_NAME = "notch | 1337"
-GITHUB_REPO = "1imaade/1337-attedno-widget"
+GITHUB_REPO = "1imaade/notch-1337"
 
 CASABLANCA_TZ_NAME = "Africa/Casablanca"
 ATTENDO_ROUNDING_OFFSET_SEC = 1500  # 25 min offset -> 35 min past hour credits +1h

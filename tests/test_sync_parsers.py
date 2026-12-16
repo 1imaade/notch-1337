@@ -189,3 +189,30 @@ def test_parse_intra_profile_html():
 
     offline_prof = parse_intra_profile_html("aait-lac", '<div class="user-location">Unavailable</div>')
     assert offline_prof.location == ""
+
+
+def test_parse_attendo_extracts_campus_name_cohort_and_avatar():
+    for campus_name in ("Rabat", "Benguerir", "Khouribga", "Tetouan"):
+        payload = json.dumps(
+            {
+                "student": {
+                    "login": "other-user",
+                    "name": "Other Student",
+                    "promoYear": 2026,
+                    "img": "https://cdn.intra.42.fr/users/abc/small_other-user.jpg",
+                    "campus": {"id": "1", "name": campus_name, "logtimeToClaim": 30},
+                },
+                "current": {
+                    "weekStart": "2026-12-11",
+                    "weekEnd": "2026-12-18",
+                    "total": 10.0,
+                    "daily": [{"date": "2026-12-11", "hours": 5.0, "counted": True}],
+                },
+            }
+        )
+        html = f"<script>self.__next_f.push([1, {json.dumps('1:' + payload)}])</script>"
+        snap = parse_attendo_profile_html(html, synced_at_ts=1797319378.0)
+        assert snap.display_name == "Other Student"
+        assert snap.cohort == "Promo 2026"
+        assert snap.campus == f"1337 {campus_name}"
+        assert snap.avatar_url == "https://cdn.intra.42.fr/users/abc/small_other-user.jpg"

@@ -64,6 +64,11 @@ class AttendoPeriodSnapshot:
     today_estimation: str | None = None  # "HH:MM" if present
     daily: tuple[AttendoDayEntry, ...] = ()
     synced_at_ts: float = 0.0
+    display_name: str = ""
+    campus: str = ""
+    cohort: str = ""
+    avatar_url: str = ""
+    avatar_path: str = ""
 
 
 @dataclass(frozen=True)

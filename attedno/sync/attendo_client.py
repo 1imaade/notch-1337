@@ -27,6 +27,12 @@ _TARGET_RE = re.compile(r"Attendance target\s+(\d+(?:\.\d+)?)h\s+per counted-day
 _LOGIN_RE = re.compile(r'"login"\s*:\s*"([a-zA-Z0-9._-]+)"')
 _EST_RE = re.compile(r'"todayHoursEstimation"\s*:\s*(?:"(\d{1,2}:\d{2})"|null)')
 _TODAY_HRS_RE = re.compile(r'"todayHours"\s*:\s*([0-9]+(?:\.[0-9]+)?)')
+_STUDENT_NAME_RE = re.compile(r'"login"\s*:\s*"[a-zA-Z0-9._-]+"\s*,\s*"name"\s*:\s*"([^"]+)"')
+_PROMO_YEAR_RE = re.compile(r'"promoYear"\s*:\s*(\d{4})')
+_STUDENT_IMG_RE = re.compile(r'"img"\s*:\s*"(https://[^"]+)"')
+_CAMPUS_OBJ_RE = re.compile(r'"campus"\s*:\s*\{[^}]*"name"\s*:\s*"([^"]+)"')
+_CAMPUS_DT_RE = re.compile(r"<dt>\s*Campus\s*</dt>\s*<dd>\s*([^<]+?)\s*</dd>", re.IGNORECASE)
+_LOGTIME_CLAIM_RE = re.compile(r'"logtimeToClaim"\s*:\s*(\d+(?:\.\d+)?)')
 
 
 def _decode_rsc_payload(html: str) -> str:
@@ -106,8 +112,24 @@ def parse_attendo_profile_html(html: str, synced_at_ts: float | None = None) -> 
     today_hrs_match = _TODAY_HRS_RE.search(stream)
     today_hours = float(today_hrs_match.group(1)) if today_hrs_match else 0.0
 
-    target_match = _TARGET_RE.search(html) or _TARGET_RE.search(stream)
+    target_match = _TARGET_RE.search(html) or _TARGET_RE.search(stream) or _LOGTIME_CLAIM_RE.search(stream)
     target_hours = float(target_match.group(1)) if target_match else DEFAULT_PERIOD_TARGET_HOURS
+
+    name_m = _STUDENT_NAME_RE.search(stream)
+    display_name = name_m.group(1).strip() if name_m else ""
+
+    promo_m = _PROMO_YEAR_RE.search(stream)
+    cohort = f"Promo {promo_m.group(1)}" if promo_m else ""
+
+    img_m = _STUDENT_IMG_RE.search(stream)
+    avatar_url = img_m.group(1).strip() if img_m else ""
+
+    camp_m = _CAMPUS_OBJ_RE.search(stream) or _CAMPUS_DT_RE.search(html) or _CAMPUS_DT_RE.search(stream)
+    raw_campus = camp_m.group(1).strip() if camp_m else ""
+    if raw_campus and not raw_campus.startswith("1337"):
+        campus = f"1337 {raw_campus}"
+    else:
+        campus = raw_campus
 
     periods = _extract_json_objects_containing(stream, '"weekStart"')
     candidates = [
@@ -158,6 +180,10 @@ def parse_attendo_profile_html(html: str, synced_at_ts: float | None = None) -> 
         today_estimation=today_estimation,
         daily=tuple(daily_entries),
         synced_at_ts=now_ts,
+        display_name=display_name,
+        campus=campus,
+        cohort=cohort,
+        avatar_url=avatar_url,
     )
 
 

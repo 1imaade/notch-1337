@@ -83,29 +83,39 @@ class PortalSyncService:
                         try:
                             intra = fetch_intra_stats(resolved_login, pair.intra_session)
                             if profile:
+                                chosen_avatar_url = profile.avatar_url or (attendo.avatar_url if attendo else "")
                                 avatar_path = (
                                     cache_intra_avatar(
-                                        profile.avatar_url,
+                                        chosen_avatar_url,
                                         resolved_login,
                                         pair.intra_session,
                                     )
-                                    if profile.avatar_url
+                                    if chosen_avatar_url
                                     else ""
                                 )
                                 intra = replace(
                                     intra,
-                                    display_name=profile.display_name,
-                                    avatar_url=profile.avatar_url,
+                                    display_name=profile.display_name or (attendo.display_name if attendo else ""),
+                                    avatar_url=chosen_avatar_url,
                                     avatar_path=avatar_path,
                                     level=profile.level,
-                                    cohort=profile.cohort,
-                                    campus=profile.campus,
+                                    cohort=profile.cohort or (attendo.cohort if attendo else ""),
+                                    campus=profile.campus or (attendo.campus if attendo else ""),
                                     location=profile.location,
                                 )
                         except IntraAuthExpiredError as exc:
                             errors.append(str(exc))
                         except Exception as exc:
                             errors.append(f"Intra: {exc}")
+
+                if attendo and attendo.avatar_url and (not intra or not intra.avatar_path):
+                    att_avatar_path = cache_intra_avatar(
+                        attendo.avatar_url,
+                        resolved_login or attendo.login,
+                        pair.intra_session,
+                    )
+                    if att_avatar_path:
+                        attendo = replace(attendo, avatar_path=att_avatar_path)
 
                 result = SyncResult(
                     attendo=attendo,

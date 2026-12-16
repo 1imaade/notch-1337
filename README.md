@@ -1,38 +1,41 @@
-# 1337-attedno-widget
+# notch | 1337
 
-A **minimalist SwiftUI-inspired GNOME Top-Bar indicator** for **1337 Attendo** and **42 Logtime** — living natively inside the top bar right next to the clock, Wi-Fi, and battery icons on **both Wayland and X11**.
+A **minimalist SwiftUI-inspired Dynamic Notch & GNOME Top-Bar indicator** for **1337 Attendo** and **42 Logtime** — living natively in your desktop session on **both Wayland and X11** (including GNOME 42–51).
+
+## One-Line Install from GitHub
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/1imaade/notch-1337/main/install.sh | bash
+```
+
+Or clone and install manually:
+
+```bash
+git clone https://github.com/1imaade/notch-1337.git
+cd notch-1337
+python3 scripts/build_pyz.py
+python3 -m attedno --install
+```
+
+Once installed, `attedno.service` starts automatically in your session. Press **`Alt + Space`** (or click the top-center Notch pill) to open it.
 
 ## Architecture
 
-1. **Python Background Engine + Session DBus (`ma.1337.Attendo`)**:
+1. **Python Background Engine + Session DBus (`org.attedno.Service`)**:
    - Tracks live workstation sessions (`loginctl`) and campus `ft_lock` intervals (`/run/42-lock/seat0.json`) into an `fcntl`-locked local ledger.
-   - Decrypts browser cookies read-only (Firefox/Zen/LibreWolf & Chromium GNOME Keyring DB v24+) or uses built-in WebKit2 sign-in to sync 42 Intra and 1337 Attendo directly over HTTPS.
+   - Syncs 1337 Attendo (active counted-day period, live estimation minus lock time, student name, promo, and campus: Rabat / Benguerir / Khouribga / Tetouan) and 42 Intra directly over HTTPS using browser cookies or built-in WebKit2 sign-in.
    - Applies `Africa/Casablanca` timezone boundaries, Attendo's 35-minute rounding rule, and dynamic daily pacing + Finish ETA.
-2. **Native GNOME Shell Top-Bar Extension (`extension/attedno@1337.ma`)**:
-   - Places a crisp 14px progress ring + tabular clock directly in GNOME's top panel (`right` next to Battery/System icons, or `center` next to the Clock) with a clean minimalist dropdown popover (`GNOME 45–51`).
-3. **Instant AppIndicator3 Top-Bar Fallback**:
-   - Automatically displays the live ring + `HH:MM · → ETA` right next to Battery/System icons via `ubuntu-appindicators` whenever the GNOME Shell extension is not yet active (e.g. before logging out/in after first install), hiding automatically once the native extension connects over DBus.
+2. **Native GNOME Shell Extension (`extension/attedno@1337.ma`) + X11 Top-Bar Notch Pill**:
+   - Integrates directly into GNOME's top bar (`GNOME 45–51`, and auto-adapted for `42–44` on install).
+   - Automatically displays a sleek GTK3 Dynamic Notch pill at the top edge on GNOME 42 / admin-locked workstations, hiding cleanly whenever the Notch sheet opens.
 
-## Quick Start
+## Development & Testing
 
-1. **Install native GNOME Top-Bar extension & autostart:**
-   ```bash
-   python3 -m attedno --install
-   ```
-   *(On Wayland, log out and back in once for GNOME Shell to load the new extension; until then, `AppIndicator3` displays it in the top bar right away!)*
+```bash
+# Run in Demo / Simulation Mode (off-campus testing)
+python3 -m attedno --simulate
 
-2. **Run in Demo / Simulation Mode (off-campus testing):**
-   ```bash
-   python3 -m attedno --simulate
-   ```
-
-3. **Run on 1337 Campus Workstation:**
-   ```bash
-   python3 -m attedno
-   ```
-
-4. **Build Standalone `.pyz` Bundle & Run Tests:**
-   ```bash
-   python3 scripts/build_pyz.py
-   python3 -m pytest -v
-   ```
+# Build Standalone .pyz Bundle & Run Tests
+python3 scripts/build_pyz.py
+python3 -m pytest -v
+```
