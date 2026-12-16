@@ -445,7 +445,7 @@ def build_dashboard_state(
         daily_pace_sec=daily_pace_sec,
         display_name=(intra.display_name if intra and intra.display_name else "") or (attendo.display_name if attendo else ""),
         avatar_path=(intra.avatar_path if intra and intra.avatar_path else "") or (attendo.avatar_path if attendo else ""),
-        level=intra.level if intra else None,
+        level=(intra.level if intra and intra.level is not None else None) if (intra and intra.level is not None) else (attendo.level if attendo else None),
         cohort=(intra.cohort if intra and intra.cohort else "") or (attendo.cohort if attendo else ""),
         campus=(intra.campus if intra and intra.campus else "") or (attendo.campus if attendo else ""),
         location=active_location,

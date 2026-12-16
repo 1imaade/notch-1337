@@ -98,7 +98,7 @@ class PortalSyncService:
                                     display_name=profile.display_name or (attendo.display_name if attendo else ""),
                                     avatar_url=chosen_avatar_url,
                                     avatar_path=avatar_path,
-                                    level=profile.level,
+                                    level=profile.level if profile.level is not None else (attendo.level if attendo else None),
                                     cohort=profile.cohort or (attendo.cohort if attendo else ""),
                                     campus=profile.campus or (attendo.campus if attendo else ""),
                                     location=profile.location,

@@ -33,6 +33,7 @@ _STUDENT_IMG_RE = re.compile(r'"img"\s*:\s*"(https://[^"]+)"')
 _CAMPUS_OBJ_RE = re.compile(r'"campus"\s*:\s*\{[^}]*"name"\s*:\s*"([^"]+)"')
 _CAMPUS_DT_RE = re.compile(r"<dt>\s*Campus\s*</dt>\s*<dd>\s*([^<]+?)\s*</dd>", re.IGNORECASE)
 _LOGTIME_CLAIM_RE = re.compile(r'"logtimeToClaim"\s*:\s*(\d+(?:\.\d+)?)')
+_LEVEL_RE = re.compile(r'"level"\s*:\s*(\d+(?:\.\d+)?)')
 
 
 def _decode_rsc_payload(html: str) -> str:
@@ -131,6 +132,9 @@ def parse_attendo_profile_html(html: str, synced_at_ts: float | None = None) -> 
     else:
         campus = raw_campus
 
+    lvl_m = _LEVEL_RE.search(stream)
+    level = round(float(lvl_m.group(1)), 2) if lvl_m else None
+
     periods = _extract_json_objects_containing(stream, '"weekStart"')
     candidates = [
         obj
@@ -183,6 +187,7 @@ def parse_attendo_profile_html(html: str, synced_at_ts: float | None = None) -> 
         display_name=display_name,
         campus=campus,
         cohort=cohort,
+        level=level,
         avatar_url=avatar_url,
     )
 

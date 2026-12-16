@@ -201,6 +201,7 @@ def test_parse_attendo_extracts_campus_name_cohort_and_avatar():
                     "promoYear": 2026,
                     "img": "https://cdn.intra.42.fr/users/abc/small_other-user.jpg",
                     "campus": {"id": "1", "name": campus_name, "logtimeToClaim": 30},
+                    "level": 3.45,
                 },
                 "current": {
                     "weekStart": "2026-12-11",
@@ -215,4 +216,5 @@ def test_parse_attendo_extracts_campus_name_cohort_and_avatar():
         assert snap.display_name == "Other Student"
         assert snap.cohort == "Promo 2026"
         assert snap.campus == f"1337 {campus_name}"
+        assert snap.level == 3.45
         assert snap.avatar_url == "https://cdn.intra.42.fr/users/abc/small_other-user.jpg"

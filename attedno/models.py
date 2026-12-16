@@ -67,6 +67,7 @@ class AttendoPeriodSnapshot:
     display_name: str = ""
     campus: str = ""
     cohort: str = ""
+    level: float | None = None
     avatar_url: str = ""
     avatar_path: str = ""
 
