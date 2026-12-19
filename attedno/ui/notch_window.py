@@ -500,7 +500,11 @@ class NotchWindow(Gtk.Window):
         self._mode = "expanded"
         self._closing = False
         self._open_delay_id = 0
+        self._close_fallback_id = 0
         self._last_shown_mono = 0.0
+        self._pointer_guard_id = 0
+        self._pointer_was_inside = False
+        self._outside_since = 0.0
         self._intro_timer = 0
         self._intro_start = 0.0
         self._intro_progress = 1.0
@@ -513,7 +517,7 @@ class NotchWindow(Gtk.Window):
         self._bg_anim_start = 0.0
         self._bg_anim_timer = 0
         self.connect("destroy", self._on_window_destroy)
-        self.connect("hide", lambda *_: self._notify_visibility(False))
+        self.connect("hide", self._on_window_hide)
 
         self.set_title("notch | 1337")
         self.set_decorated(False)
@@ -570,6 +574,10 @@ class NotchWindow(Gtk.Window):
             return True
 
     def _on_window_destroy(self, *_args) -> None:
+        self._stop_pointer_guard()
+        if getattr(self, "_close_fallback_id", 0):
+            GLib.source_remove(self._close_fallback_id)
+            self._close_fallback_id = 0
         if self._open_delay_id:
             GLib.source_remove(self._open_delay_id)
             self._open_delay_id = 0
@@ -626,6 +634,70 @@ class NotchWindow(Gtk.Window):
         if self._on_visibility_changed:
             self._on_visibility_changed(visible)
 
+    def _on_window_hide(self, *_args) -> None:
+        self._stop_pointer_guard()
+        self._notify_visibility(False)
+
+    def _start_pointer_guard(self) -> None:
+        self._stop_pointer_guard()
+        self._pointer_was_inside = False
+        self._outside_since = 0.0
+        self._pointer_guard_id = GLib.timeout_add(80, self._poll_pointer_guard)
+
+    def _stop_pointer_guard(self) -> None:
+        if getattr(self, "_pointer_guard_id", 0):
+            GLib.source_remove(self._pointer_guard_id)
+            self._pointer_guard_id = 0
+        self._pointer_was_inside = False
+        self._outside_since = 0.0
+
+    def _poll_pointer_guard(self) -> bool:
+        if self._closing or not self.get_visible():
+            self._pointer_guard_id = 0
+            return False
+        display = Gdk.Display.get_default()
+        screen = self.get_screen()
+        if display is None or screen is None:
+            return True
+        seat = display.get_default_seat()
+        ptr = seat.get_pointer() if seat else None
+        root = screen.get_root_window()
+        if ptr is None or root is None:
+            return True
+
+        _, px, py, mask = root.get_device_position(ptr)
+        wx, wy = self.get_position()
+        ww, wh = self.get_size()
+        margin = 14
+        inside = (wx - margin <= px <= wx + ww + margin) and (0 <= py <= wy + wh + margin)
+        now_m = time.monotonic()
+
+        if inside:
+            self._pointer_was_inside = True
+            self._outside_since = 0.0
+            return True
+
+        # Click anywhere outside the Notch always closes it immediately.
+        btn_mask = (
+            Gdk.ModifierType.BUTTON1_MASK
+            | Gdk.ModifierType.BUTTON2_MASK
+            | Gdk.ModifierType.BUTTON3_MASK
+        )
+        if (now_m - self._last_shown_mono) >= 0.20 and (mask & btn_mask):
+            self.hide_smooth()
+            self._pointer_guard_id = 0
+            return False
+
+        # Hovering into the Notch and then moving the mouse away closes it smoothly.
+        if self._pointer_was_inside:
+            if self._outside_since <= 0.0:
+                self._outside_since = now_m
+            elif (now_m - self._outside_since) >= 0.25:
+                self.hide_smooth()
+                self._pointer_guard_id = 0
+                return False
+        return True
+
     def _on_focus_out(self, _w: Gtk.Widget, _ev: Gdk.EventFocus) -> bool:
         if (time.monotonic() - self._last_shown_mono) < 0.30:
             return False
@@ -654,11 +726,17 @@ class NotchWindow(Gtk.Window):
         if nxt != idx:
             self._switch_tab(order[nxt])
 
+    def _finish_hide(self) -> None:
+        if getattr(self, "_close_fallback_id", 0):
+            GLib.source_remove(self._close_fallback_id)
+            self._close_fallback_id = 0
+        self._closing = False
+        self._tab_seen.clear()
+        self.hide()
+
     def _on_reveal_done(self, revealer: Gtk.Revealer, _param) -> None:
         if self._closing and not revealer.get_child_revealed():
-            self._closing = False
-            self._tab_seen.clear()
-            self.hide()
+            self._finish_hide()
 
     def hide_smooth(self) -> None:
         if self._open_delay_id:
@@ -667,13 +745,21 @@ class NotchWindow(Gtk.Window):
         self._finish_intro(skip_to_expanded=False)
         if not self.get_visible():
             return
+        if self._closing:
+            return
         self._closing = True
         self._revealer.set_transition_duration(140 if self._animations_enabled() else 0)
         self._revealer.set_reveal_child(False)
         if not self._animations_enabled():
-            self._closing = False
-            self._tab_seen.clear()
-            self.hide()
+            self._finish_hide()
+        else:
+            def _fallback() -> bool:
+                self._close_fallback_id = 0
+                if self._closing:
+                    self._finish_hide()
+                return False
+
+            self._close_fallback_id = GLib.timeout_add(180, _fallback)
 
     @staticmethod
     def _draw_1337_logo(cr: cairo.Context, x: float, y: float, h: float = 23.0, alpha: float = 1.0) -> float:
@@ -874,8 +960,16 @@ class NotchWindow(Gtk.Window):
         prefs_btn = Gtk.Button()
         prefs_btn.get_style_context().add_class("notch-dot-btn")
         prefs_btn.add(KitGlyph("gear", 13))
+        prefs_btn.set_tooltip_text("Preferences")
         prefs_btn.connect("clicked", lambda *_: (self.hide_smooth(), self._on_open_prefs()))
 
+        close_btn = Gtk.Button()
+        close_btn.get_style_context().add_class("notch-dot-btn")
+        close_btn.add(KitGlyph("close", 12))
+        close_btn.set_tooltip_text("Close")
+        close_btn.connect("clicked", lambda *_: self.hide_smooth())
+
+        hdr.pack_end(close_btn, False, False, 0)
         hdr.pack_end(prefs_btn, False, False, 0)
         hdr.pack_end(self._e_period_chip, False, False, 2)
         hdr_ev = Gtk.EventBox()
@@ -1374,10 +1468,14 @@ class NotchWindow(Gtk.Window):
         if self._open_delay_id:
             GLib.source_remove(self._open_delay_id)
             self._open_delay_id = 0
+        if getattr(self, "_close_fallback_id", 0):
+            GLib.source_remove(self._close_fallback_id)
+            self._close_fallback_id = 0
         self._closing = False
         self._mode = "expanded"
         self._last_shown_mono = time.monotonic()
         self._notify_visibility(True)
+        self._start_pointer_guard()
         play_brand_intro = (not instant) and self._animations_enabled() and (not self._intro_played)
         if not play_brand_intro:
             self._root_stack.set_visible_child_name("expanded")

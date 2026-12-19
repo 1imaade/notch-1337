@@ -1371,6 +1371,13 @@ class KitGlyph(Gtk.DrawingArea):
             cr.stroke()
             cr.arc(s * 0.14, 0, s * 0.20, -math.pi * 0.5, math.pi * 0.5)
             cr.stroke()
+        elif self._kind == "close":
+            d = s * 0.28
+            cr.move_to(-d, -d)
+            cr.line_to(d, d)
+            cr.move_to(d, -d)
+            cr.line_to(-d, d)
+            cr.stroke()
         return False
 
 

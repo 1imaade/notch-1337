@@ -10,7 +10,7 @@ import gi
 
 gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
-from gi.repository import Gdk, Gtk
+from gi.repository import Gdk, GLib, Gtk
 
 from ..models import AppConfig, DashboardState
 from .brand_kit import notch_ear_path, status_rgb, stroke_notch_ear_outline
@@ -134,6 +134,8 @@ class TopBarPillWindow(Gtk.Window):
         ev.add(pill)
         self.add(ev)
         self._menu = self._build_menu()
+        self._fullscreen_timer = GLib.timeout_add(350, self._poll_fullscreen)
+        self.connect("destroy", self._on_pill_destroy)
 
     def _build_menu(self) -> Gtk.Menu:
         menu = Gtk.Menu()
@@ -258,6 +260,83 @@ class TopBarPillWindow(Gtk.Window):
             self._on_toggle_notch()
         return True
 
+    def _on_pill_destroy(self, *_args) -> None:
+        if getattr(self, "_fullscreen_timer", 0):
+            GLib.source_remove(self._fullscreen_timer)
+            self._fullscreen_timer = 0
+
+    def _is_fullscreen_active(self) -> bool:
+        screen = self.get_screen()
+        if screen is None:
+            return False
+        mon, _ = self._primary_bounds()
+        my_gdk = self.get_window()
+        candidates = []
+        try:
+            aw = screen.get_active_window()
+            if aw is not None:
+                candidates.append(aw)
+        except Exception:
+            pass
+        try:
+            for w in reversed(screen.get_window_stack() or []):
+                if w not in candidates:
+                    candidates.append(w)
+        except Exception:
+            pass
+
+        for win in candidates:
+            if win is None or win == my_gdk:
+                continue
+            try:
+                hint = win.get_type_hint()
+                if hint in (
+                    Gdk.WindowTypeHint.DESKTOP,
+                    Gdk.WindowTypeHint.DOCK,
+                    Gdk.WindowTypeHint.UTILITY,
+                ):
+                    continue
+                state = win.get_state()
+                if state & (Gdk.WindowState.ICONIFIED | Gdk.WindowState.WITHDRAWN):
+                    continue
+                ext = win.get_frame_extents()
+                overlaps = (
+                    ext.x < mon.x + mon.width
+                    and ext.x + ext.width > mon.x
+                    and ext.y < mon.y + mon.height
+                    and ext.y + ext.height > mon.y
+                )
+                if not overlaps:
+                    continue
+                if state & Gdk.WindowState.FULLSCREEN:
+                    return True
+                if (
+                    hint == Gdk.WindowTypeHint.NORMAL
+                    and ext.x <= mon.x
+                    and ext.y <= mon.y
+                    and ext.x + ext.width >= mon.x + mon.width
+                    and ext.y + ext.height >= mon.y + mon.height
+                ):
+                    return True
+            except Exception:
+                continue
+        return False
+
+    def _sync_fullscreen_visibility(self) -> None:
+        if self._is_fullscreen_active():
+            if self.get_visible():
+                self.hide()
+        elif not self._ext_active and not self._notch_open and self._state and self._config:
+            if self._config.top_bar_mode and not self.get_visible():
+                self.update_state(self._state, self._config)
+
+    def _on_screen_changed(self, *_args) -> None:
+        self._sync_fullscreen_visibility()
+
+    def _poll_fullscreen(self) -> bool:
+        self._sync_fullscreen_visibility()
+        return True
+
     def set_extension_active(self, active: bool) -> None:
         self._ext_active = bool(active)
         if self._ext_active:
@@ -275,7 +354,7 @@ class TopBarPillWindow(Gtk.Window):
     def update_state(self, state: DashboardState, config: AppConfig) -> None:
         self._state = state
         self._config = config
-        if self._ext_active or self._notch_open or not config.top_bar_mode:
+        if self._ext_active or self._notch_open or not config.top_bar_mode or self._is_fullscreen_active():
             self.hide()
             return
 
