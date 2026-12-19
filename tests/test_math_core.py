@@ -307,3 +307,62 @@ def test_open_attendo_period_under_7_counted_days_stays_active():
     # Daily target = (30.0 - 9.86) / 4 = 5.035h -> 18126s (5h 02m)
     assert state.daily_target_sec == 18126
     assert state.month_net_sec == 36000 + round(9.86 * 3600) + 4680
+
+
+def test_stale_yesterday_attendo_not_credited_after_midnight():
+    yesterday_sync = ts(2026, 12, 15, 23, 55)
+    now_after_midnight = ts(2026, 12, 16, 0, 5)
+    att = AttendoPeriodSnapshot(
+        login="aait-lac",
+        week_start="2026-12-11",
+        week_end="2026-12-18",
+        period_total_hours=10.0,
+        target_hours=30.0,
+        today_hours=4.0,
+        today_estimation="04:12",
+        daily=(AttendoDayEntry(date_iso="2026-12-11", hours=6.0, counted=True),),
+        synced_at_ts=yesterday_sync,
+    )
+    state = build_dashboard_state(
+        now_ts=now_after_midnight,
+        username="aait-lac",
+        sessions=[],
+        config=AppConfig(),
+        attendo=att,
+    )
+    assert state.today_net_sec == 0
+
+
+def test_working_on_passive_weekend_off_day_shows_active_pacing():
+    # Dec 19, 2026 is Saturday (weekday 5 in default off_weekdays=(5, 6))
+    now = ts(2026, 12, 19, 14, 0)
+    sess = SessionRecord(
+        host="c1r7p3.1337.ma",
+        session_id="1",
+        username="aait-lac",
+        uid=1000,
+        start_ts=now - 3600,
+        last_seen_ts=now,
+        is_live=True,
+    )
+    att = AttendoPeriodSnapshot(
+        login="aait-lac",
+        week_start="2026-12-14",
+        week_end="2026-12-20",
+        period_total_hours=20.0,
+        target_hours=30.0,
+        today_hours=1.0,
+        today_estimation="01:00",
+        daily=(AttendoDayEntry(date_iso="2026-12-14", hours=20.0, counted=True),),
+        synced_at_ts=now - 30,
+    )
+    state = build_dashboard_state(
+        now_ts=now,
+        username="aait-lac",
+        sessions=[sess],
+        config=AppConfig(off_weekdays=(5, 6)),
+        attendo=att,
+    )
+    assert state.status == "active"
+    assert state.daily_target_sec > 0
+    assert state.eta_clock is not None

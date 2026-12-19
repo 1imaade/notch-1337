@@ -218,3 +218,69 @@ def test_parse_attendo_extracts_campus_name_cohort_and_avatar():
         assert snap.campus == f"1337 {campus_name}"
         assert snap.level == 3.45
         assert snap.avatar_url == "https://cdn.intra.42.fr/users/abc/small_other-user.jpg"
+
+
+def test_parse_attendo_structured_student_ignores_earlier_login_noise():
+    payload = json.dumps(
+        {
+            "adminNotification": {"login": "staff-admin", "level": 99.0},
+            "student": {
+                "login": "real-student",
+                "name": "Real Student",
+                "promoYear": 2025,
+                "img": "https://cdn.intra.42.fr/users/xyz/real.jpg",
+                "campus": {"id": "2", "name": "Tetouan", "logtimeToClaim": 30},
+                "level": 4.21,
+            },
+            "current": {
+                "weekStart": "2026-12-14",
+                "weekEnd": "2026-12-20",
+                "total": 12.0,
+                "daily": [{"date": "2026-12-14", "hours": 6.0, "counted": True}],
+            },
+        }
+    )
+    html = f"<script>self.__next_f.push([1, {json.dumps('1:' + payload)}])</script>"
+    snap = parse_attendo_profile_html(html, synced_at_ts=1797319378.0)
+    assert snap.login == "real-student"
+    assert snap.display_name == "Real Student"
+    assert snap.campus == "1337 Tetouan"
+    assert snap.level == 4.21
+
+
+def test_chromium_expired_cookie_skipped_and_webkit_db_0600(tmp_path):
+    import os
+    import sqlite3
+    from attedno.sync.cookies import (
+        derive_chromium_aes_key,
+        read_chromium_cookies_from_db,
+        save_local_cookies,
+    )
+
+    wk_db = tmp_path / "sub" / "web_cookies.sqlite"
+    save_local_cookies({"student_token": ("attendo.1337.ma", "tok123")}, db_path=wk_db)
+    assert (wk_db.stat().st_mode & 0o777) == 0o600
+
+    cr_db = tmp_path / "Cookies"
+    conn = sqlite3.connect(cr_db)
+    conn.execute("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT)")
+    conn.execute("INSERT INTO meta VALUES ('version', '24')")
+    conn.execute(
+        "CREATE TABLE cookies (host_key TEXT, name TEXT, value TEXT, encrypted_value BLOB, expires_utc INTEGER, last_access_utc INTEGER)"
+    )
+    now_unix = 1797319378.0
+    expired_win = int((now_unix - 100 + 11644473600.0) * 1_000_000)
+    valid_win = int((now_unix + 3600 + 11644473600.0) * 1_000_000)
+    conn.execute(
+        "INSERT INTO cookies VALUES ('attendo.1337.ma', 'student_token', 'expired_tok', X'', ?, 200)",
+        (expired_win,),
+    )
+    conn.execute(
+        "INSERT INTO cookies VALUES ('attendo.1337.ma', 'student_token', 'fresh_tok', X'', ?, 100)",
+        (valid_win,),
+    )
+    conn.commit()
+    conn.close()
+
+    pair = read_chromium_cookies_from_db(cr_db, derive_chromium_aes_key(b"peanuts"), now_ts=now_unix)
+    assert pair.attendo_token == "fresh_tok"

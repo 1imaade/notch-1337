@@ -87,6 +87,40 @@ def test_pyz_packaging_and_cli_version(tmp_path):
     assert "1337-attedno" in res.stdout
 
 
+def test_uninstall_widget_removes_installed_artifacts(tmp_path, monkeypatch):
+    from attedno.constants import APP_SLUG
+    from attedno.platform.autostart import SYSTEMD_UNIT_NAME, uninstall_widget
+
+    data_home = tmp_path / "share"
+    cfg_home = tmp_path / "config"
+    cache_home = tmp_path / "cache"
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_DATA_HOME", str(data_home))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(cfg_home))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(cache_home))
+    monkeypatch.setattr("attedno.platform.autostart.remove_global_shortcut", lambda: None)
+    monkeypatch.setattr("attedno.platform.autostart.shutil.which", lambda _cmd: None)
+
+    app_desktop = data_home / "applications" / f"{APP_SLUG}.desktop"
+    unit_file = cfg_home / "systemd" / "user" / SYSTEMD_UNIT_NAME
+    widget_data = data_home / APP_SLUG / "web_cookies.sqlite"
+    widget_cfg = cfg_home / APP_SLUG / "config.json"
+    widget_cache = cache_home / APP_SLUG / "icons"
+    src_clone = data_home / "notch-1337-src" / "README.md"
+    for f in (app_desktop, unit_file, widget_data, widget_cfg, widget_cache, src_clone):
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text("x", encoding="utf-8")
+
+    removed = uninstall_widget(stop_service=False)
+    assert not app_desktop.exists()
+    assert not unit_file.exists()
+    assert not (data_home / APP_SLUG).exists()
+    assert not (cfg_home / APP_SLUG).exists()
+    assert not (cache_home / APP_SLUG).exists()
+    assert not (data_home / "notch-1337-src").exists()
+    assert len(removed) >= 5
+
+
 def test_idle_alert_hex_and_presets():
     from attedno.platform.idle_alert import SOUND_PRESETS, parse_hex_rgb
 
@@ -160,3 +194,42 @@ def test_config_clamps_idle_threshold_and_opacity(tmp_path):
     assert loaded.idle_color_hex == "#10B981"
     assert loaded.idle_sound_enabled is True
     assert loaded.idle_sound_preset == "bell"
+
+
+def test_config_bar_right_and_offset_roundtrip(tmp_path):
+    from attedno.config import load_config, save_config
+
+    cfg_path = tmp_path / "config.json"
+    cfg = AppConfig(panel_position="bar_right", bar_offset_x=1480, pill_offset_x=897)
+    save_config(cfg, cfg_path)
+    loaded = load_config(cfg_path)
+    assert loaded.panel_position == "bar_right"
+    assert loaded.bar_offset_x == 1480
+    assert loaded.pill_offset_x == 897
+
+
+def test_pyz_embeds_build_commit_and_updater_cooldown(tmp_path, monkeypatch):
+    from attedno.platform import updater
+
+    fake_sha = "a" * 40
+    out = build_pyz(tmp_path / "test-commit.pyz", commit_sha=fake_sha)
+    with zipfile.ZipFile(out, "r") as zf:
+        assert "attedno/_build_info.pyc" in zf.namelist()
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            f"import sys; sys.path.insert(0, {str(out)!r}); from attedno import _build_info; print(_build_info.BUILD_COMMIT)",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert proc.stdout.strip() == fake_sha
+
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    assert updater.is_installed_pyz_runtime() is False
+    assert updater._is_sha_in_cooldown(fake_sha, now_ts=1000.0) is False
+    updater._record_failed_sha(fake_sha, now_ts=1000.0)
+    assert updater._is_sha_in_cooldown(fake_sha, now_ts=1100.0) is True
+    assert updater._is_sha_in_cooldown(fake_sha, now_ts=3000.0) is False

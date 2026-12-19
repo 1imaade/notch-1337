@@ -89,7 +89,9 @@ def open_webkit_login_window(
         uri = view.get_uri() or ""
         header.set_subtitle(uri)
         if ("attendo.1337.ma" in uri and "/students/login" not in uri) or (
-            "profile.intra.42.fr" in uri and "signin" not in uri
+            ("profile.intra.42.fr" in uri or "profile-v3.intra.42.fr" in uri)
+            and "signin" not in uri
+            and "auth.42.fr" not in uri
         ):
             harvest_and_notify(close_after=False)
 

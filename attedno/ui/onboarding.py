@@ -287,7 +287,7 @@ class OnboardingWindow(Gtk.Window):
         bar_card = self._card()
         pos_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         self._pos_btns: dict[str, Gtk.Button] = {}
-        for pid, plabel in (("right", "Near Battery"), ("center", "Near Clock")):
+        for pid, plabel in (("center", "Center (Default)"), ("bar_right", "Inside Top Bar")):
             btn = Gtk.Button(label=plabel)
             btn.get_style_context().add_class("onb-choice")
             btn.connect("clicked", lambda _w, p=pid: self._update(panel_position=p))
@@ -643,7 +643,11 @@ class OnboardingWindow(Gtk.Window):
 
         # Update summary strings
         self._set_feature_desc(self._sum_shortcut, f"Press {sc_label} anywhere to open or close the Notch.")
-        pos_txt = "Near Battery & Icons" if cfg.panel_position == "right" else "Near Clock & Date"
+        pos_txt = (
+            "Inside Top Bar (Near Storage)"
+            if cfg.panel_position == "bar_right"
+            else "Center (Dynamic Island)"
+        )
         eta_txt = "Finish ETA shown" if cfg.show_eta_in_bar else "Compact timer only"
         self._set_feature_desc(self._sum_bar, f"{pos_txt} · {eta_txt}")
 

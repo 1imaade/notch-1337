@@ -34,7 +34,7 @@ def load_config(path: Path | None = None) -> AppConfig:
         lang = defaults.language
 
     panel_pos = raw.get("panel_position", defaults.panel_position)
-    if panel_pos not in ("right", "center"):
+    if panel_pos not in ("bar_right", "right", "center"):
         panel_pos = defaults.panel_position
 
     target_mode = raw.get("target_mode", defaults.target_mode)
@@ -74,12 +74,20 @@ def load_config(path: Path | None = None) -> AppConfig:
         except (TypeError, ValueError):
             offset_x = None
 
+    bar_offset_x = raw.get("bar_offset_x", defaults.bar_offset_x)
+    if bar_offset_x is not None:
+        try:
+            bar_offset_x = int(bar_offset_x)
+        except (TypeError, ValueError):
+            bar_offset_x = None
+
     return AppConfig(
         language=lang,
         panel_position=panel_pos,
         show_eta_in_bar=bool(raw.get("show_eta_in_bar", defaults.show_eta_in_bar)),
         top_bar_mode=bool(raw.get("top_bar_mode", defaults.top_bar_mode)),
         pill_offset_x=offset_x,
+        bar_offset_x=bar_offset_x,
         pill_pinned=bool(raw.get("pill_pinned", defaults.pill_pinned)),
         autostart=bool(raw.get("autostart", defaults.autostart)),
         target_mode=target_mode,

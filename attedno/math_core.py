@@ -222,13 +222,16 @@ def build_dashboard_state(
     if intra and today_iso in intra.daily_seconds:
         intra_today_sec = intra.daily_seconds[today_iso]
 
-    attendo_today_recorded_sec = int(round((attendo.today_hours if attendo else 0.0) * 3600))
+    attendo_same_day = bool(
+        attendo and (attendo.synced_at_ts <= 0 or casablanca_today_iso(attendo.synced_at_ts) == today_iso)
+    )
+    attendo_today_recorded_sec = int(round((attendo.today_hours if (attendo and attendo_same_day) else 0.0) * 3600))
     attendo_period_active = _is_attendo_period_active(attendo, today_d)
     use_attendo_only = config.data_source == "attendo" and attendo is not None and attendo_period_active
 
     if use_attendo_only:
         assert attendo is not None
-        if attendo.today_estimation:
+        if attendo.today_estimation and attendo_same_day:
             from .time_utils import parse_hms_duration
 
             est_sec = parse_hms_duration(attendo.today_estimation)
@@ -237,11 +240,14 @@ def build_dashboard_state(
                 if (live_session and not is_locked)
                 else 0
             )
-            fused_gross = est_sec + min(elapsed_since_sync, 300)
+            fused_gross = est_sec + min(elapsed_since_sync, 1800)
             fused_net = max(attendo_today_recorded_sec, max(0, fused_gross - local_locked))
-        else:
+        elif attendo_same_day:
             fused_net = attendo_today_recorded_sec
             fused_gross = fused_net + local_locked
+        else:
+            fused_gross = local_gross
+            fused_net = local_net
     else:
         # Fused Today Gross & Net (Section 3.3 of ARCHITECTURE.md)
         # Pause live interpolation whenever the seat is locked (locked time never counts).
@@ -254,7 +260,7 @@ def build_dashboard_state(
             )
             intra_live_est = intra_today_sec + min(elapsed_since_sync, 300)
             fused_gross = max(local_gross, intra_live_est)
-        elif attendo and attendo.today_estimation:
+        elif attendo and attendo.today_estimation and attendo_same_day:
             from .time_utils import parse_hms_duration
 
             est_sec = parse_hms_duration(attendo.today_estimation)
@@ -275,7 +281,7 @@ def build_dashboard_state(
         for entry in attendo.daily:
             attendo_daily_map[entry.date_iso] = entry.hours
 
-    attendo_today_recorded = attendo.today_hours if (attendo and attendo_period_active) else 0.0
+    attendo_today_recorded = attendo.today_hours if (attendo and attendo_period_active and attendo_same_day) else 0.0
     if not attendo_period_active:
         fused_net = max(0, fused_gross - local_locked)
 
@@ -315,8 +321,16 @@ def build_dashboard_state(
     period_remaining_hours = max(0.0, period_target_hours - period_net_hours)
 
     # Dynamic Daily Target & ETA Pacing (Section 3.4 of ARCHITECTURE.md)
-    today_off = is_day_off(today_d, config)
-    active_days_left = sum(1 for d in period_dates if d >= today_d and not is_day_off(d, config))
+    today_explicitly_skipped = today_iso in config.skipped_dates
+    today_off_raw = is_day_off(today_d, config)
+    # If today is a passive weekend off-day (not explicitly skipped) and the user is actively logged in,
+    # treat today as an active working day so pacing and ETA stay useful.
+    working_on_weekend = today_off_raw and (not today_explicitly_skipped) and (live_session is not None)
+    today_off = False if working_on_weekend else today_off_raw
+
+    active_days_left = sum(
+        1 for d in period_dates if d >= today_d and ((d == today_d and working_on_weekend) or not is_day_off(d, config))
+    )
     future_workdays = sum(1 for d in period_dates if d > today_d and not is_day_off(d, config))
     if today_off:
         daily_target_sec = 0

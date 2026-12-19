@@ -11,7 +11,7 @@ TargetMode = Literal["auto", "manual"]
 LanguageCode = Literal["en", "fr", "ar"]
 BrowserChoice = Literal["auto", "firefox", "zen", "chrome", "brave", "chromium", "webkit"]
 AlertPosition = Literal["edges", "top", "bottom", "full"]
-PanelPosition = Literal["right", "center"]
+PanelPosition = Literal["bar_right", "right", "center"]
 ShortcutBinding = Literal["<Alt>space", "<Shift>space", "<Super>space"]
 DataSource = Literal["attendo", "fused"]
 
@@ -111,10 +111,11 @@ class AppConfig:
     """User configuration persisted atomically to config.json."""
 
     language: LanguageCode = "en"
-    panel_position: PanelPosition = "right"  # "right" (next to battery) or "center" (next to clock)
+    panel_position: PanelPosition = "center"  # "center" (Dynamic Island default) or "bar_right" (inside top bar)
     show_eta_in_bar: bool = True
     top_bar_mode: bool = True
     pill_offset_x: int | None = None
+    bar_offset_x: int | None = None
     pill_pinned: bool = False
     autostart: bool = True
     target_mode: TargetMode = "auto"

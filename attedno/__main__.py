@@ -12,7 +12,7 @@ if os.environ.get("DISPLAY") and "GDK_BACKEND" not in os.environ:
     os.environ["GDK_BACKEND"] = "x11"
 
 from . import __version__
-from .platform.autostart import install_desktop_entries, install_gnome_extension
+from .platform.autostart import install_desktop_entries, install_gnome_extension, uninstall_widget
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -35,6 +35,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--install",
         action="store_true",
         help="Install GNOME Shell Top-Bar extension, desktop entry, and autostart",
+    )
+    parser.add_argument(
+        "--uninstall",
+        action="store_true",
+        help="Uninstall notch | 1337 service, shortcut, extension, and local data",
     )
     parser.add_argument(
         "--no-autostart",
@@ -81,6 +86,10 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Installed desktop entry: {app_file}")
         if auto_file:
             print(f"Installed autostart entry: {auto_file}")
+        return 0
+    if args.uninstall:
+        removed = uninstall_widget(stop_service=True)
+        print(f"Uninstalled notch | 1337 ({len(removed)} item(s) removed).")
         return 0
 
     from .ui.app import AttednoApp

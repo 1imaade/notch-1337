@@ -19,7 +19,7 @@ from ..models import AppConfig, AttendoPeriodSnapshot, DashboardState, IntraSnap
 from ..platform.autostart import extract_zipapp_assets, install_global_shortcut, sync_autostart_setting
 from ..platform.idle_alert import ScreenFlashController, play_notification_sound
 from ..platform.idle_monitor import IdleMonitor
-from ..platform.updater import UpdateInfo, check_latest_release_async
+from ..platform.updater import UpdateInfo, check_and_apply_auto_update_async
 from ..sync.service import PortalSyncService, SyncResult
 from ..sync.webkit_login import open_webkit_login_window
 from ..time_utils import casablanca_today_iso
@@ -110,7 +110,8 @@ class AttednoApp:
         self._refresh_state()
         self._tick_timer = GLib.timeout_add_seconds(1, self._on_second_tick)
         GLib.idle_add(lambda: (self.trigger_sync(), False)[1])
-        check_latest_release_async(self._on_update_checked)
+        self._startup_update_timer = GLib.timeout_add_seconds(8, self._trigger_auto_update)
+        self._periodic_update_timer = GLib.timeout_add_seconds(1800, self._trigger_auto_update_periodic)
         if not self._headless and not self.config.onboarding_completed:
             install_global_shortcut(self.config.shortcut_binding)
             GLib.timeout_add(450, lambda: (self.open_tutorial(), False)[1])
@@ -126,8 +127,11 @@ class AttednoApp:
         if self._prefs_win:
             self._prefs_win.update_runtime_status(state=self._latest_state, ext_active=active)
 
-    def _on_pill_offset_changed(self, offset_x: int) -> None:
-        self._on_config_changed(replace(self.config, pill_offset_x=offset_x))
+    def _on_pill_offset_changed(self, pos: str, offset_x: int) -> None:
+        if pos == "bar_right":
+            self._on_config_changed(replace(self.config, bar_offset_x=offset_x))
+        else:
+            self._on_config_changed(replace(self.config, pill_offset_x=offset_x))
 
     def _on_extension_flash_ready(self, ready: bool) -> None:
         self._ext_flash_ready = bool(ready)
@@ -137,6 +141,21 @@ class AttednoApp:
             self._dbus.emit_toggle_notch()
         else:
             self.toggle_popover()
+
+    def _trigger_auto_update(self) -> bool:
+        self._startup_update_timer = 0
+        check_and_apply_auto_update_async(
+            on_before_restart=self._dbus.stop,
+            on_release_found=self._on_update_checked,
+        )
+        return False
+
+    def _trigger_auto_update_periodic(self) -> bool:
+        check_and_apply_auto_update_async(
+            on_before_restart=self._dbus.stop,
+            on_release_found=self._on_update_checked,
+        )
+        return True
 
     def _on_update_checked(self, info: UpdateInfo | None) -> None:
         self._update_info = info
@@ -337,8 +356,9 @@ class AttednoApp:
                 on_toggle_off_date=self.toggle_off_date,
                 on_exit_demo=lambda: self.set_simulate_mode(False),
                 on_visibility_changed=self._on_notch_visibility_changed,
+                is_pointer_over_trigger=(self._bar_pill.contains_screen_point if self._bar_pill else None),
             )
-        if self._popover.get_visible():
+        if self._popover.get_visible() and not getattr(self._popover, "_closing", False):
             self._popover.hide_smooth()
         else:
             if self._latest_state:
@@ -361,8 +381,11 @@ class AttednoApp:
         self._on_config_changed(replace(self.config, skipped_dates=tuple(sorted(cur))))
 
     def set_panel_position(self, pos: str) -> None:
-        target = "center" if pos == "center" else "right"
-        self._on_config_changed(replace(self.config, panel_position=target))
+        target = pos if pos in ("bar_right", "right", "center") else "right"
+        if target == "bar_right":
+            self._on_config_changed(replace(self.config, panel_position=target, bar_offset_x=None))
+        else:
+            self._on_config_changed(replace(self.config, panel_position=target, pill_offset_x=None))
 
     def set_simulate_mode(self, enabled: bool) -> None:
         self._on_config_changed(replace(self.config, simulate_mode=bool(enabled)))
@@ -437,6 +460,12 @@ class AttednoApp:
         self._flash_ctrl.stop()
         if self._tick_timer:
             GLib.source_remove(self._tick_timer)
+        if getattr(self, "_startup_update_timer", 0):
+            GLib.source_remove(self._startup_update_timer)
+            self._startup_update_timer = 0
+        if getattr(self, "_periodic_update_timer", 0):
+            GLib.source_remove(self._periodic_update_timer)
+            self._periodic_update_timer = 0
         if self._bar_pill:
             self._bar_pill.destroy()
             self._bar_pill = None

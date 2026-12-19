@@ -487,6 +487,7 @@ class NotchWindow(Gtk.Window):
         on_toggle_off_date: Callable[[str], None] | None = None,
         on_exit_demo: Callable[[], None] | None = None,
         on_visibility_changed: Callable[[bool], None] | None = None,
+        is_pointer_over_trigger: Callable[[int, int], bool] | None = None,
     ) -> None:
         super().__init__(type=Gtk.WindowType.TOPLEVEL)
         install_notch_css()
@@ -497,6 +498,7 @@ class NotchWindow(Gtk.Window):
         self._on_toggle_off_date = on_toggle_off_date
         self._on_exit_demo = on_exit_demo
         self._on_visibility_changed = on_visibility_changed
+        self._is_pointer_over_trigger = is_pointer_over_trigger
         self._mode = "expanded"
         self._closing = False
         self._open_delay_id = 0
@@ -505,6 +507,7 @@ class NotchWindow(Gtk.Window):
         self._pointer_guard_id = 0
         self._pointer_was_inside = False
         self._outside_since = 0.0
+        self._prev_btn_down = False
         self._intro_timer = 0
         self._intro_start = 0.0
         self._intro_progress = 1.0
@@ -642,6 +645,7 @@ class NotchWindow(Gtk.Window):
         self._stop_pointer_guard()
         self._pointer_was_inside = False
         self._outside_since = 0.0
+        self._prev_btn_down = False
         self._pointer_guard_id = GLib.timeout_add(80, self._poll_pointer_guard)
 
     def _stop_pointer_guard(self) -> None:
@@ -650,6 +654,7 @@ class NotchWindow(Gtk.Window):
             self._pointer_guard_id = 0
         self._pointer_was_inside = False
         self._outside_since = 0.0
+        self._prev_btn_down = False
 
     def _poll_pointer_guard(self) -> bool:
         if self._closing or not self.get_visible():
@@ -671,25 +676,30 @@ class NotchWindow(Gtk.Window):
         margin = 14
         inside = (wx - margin <= px <= wx + ww + margin) and (0 <= py <= wy + wh + margin)
         now_m = time.monotonic()
+        btn_mask = (
+            Gdk.ModifierType.BUTTON1_MASK
+            | Gdk.ModifierType.BUTTON2_MASK
+            | Gdk.ModifierType.BUTTON3_MASK
+        )
+        btn_down = bool(mask & btn_mask)
+        fresh_press = btn_down and (not self._prev_btn_down)
+        self._prev_btn_down = btn_down
 
         if inside:
             self._pointer_was_inside = True
             self._outside_since = 0.0
             return True
 
-        # Click anywhere outside the Notch always closes it immediately.
-        btn_mask = (
-            Gdk.ModifierType.BUTTON1_MASK
-            | Gdk.ModifierType.BUTTON2_MASK
-            | Gdk.ModifierType.BUTTON3_MASK
-        )
-        if (now_m - self._last_shown_mono) >= 0.20 and (mask & btn_mask):
+        # Only close on a fresh click outside (ignoring drags or clicks on the inside-bar trigger).
+        if (now_m - self._last_shown_mono) >= 0.20 and fresh_press:
+            if self._is_pointer_over_trigger and self._is_pointer_over_trigger(px, py):
+                return True
             self.hide_smooth()
             self._pointer_guard_id = 0
             return False
 
         # Hovering into the Notch and then moving the mouse away closes it smoothly.
-        if self._pointer_was_inside:
+        if self._pointer_was_inside and not btn_down:
             if self._outside_since <= 0.0:
                 self._outside_since = now_m
             elif (now_m - self._outside_since) >= 0.25:

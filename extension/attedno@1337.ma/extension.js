@@ -404,7 +404,7 @@ export default class AttendoExtension extends Extension {
         this._eRing = new St.DrawingArea({width: 56, height: 56, y_align: Clutter.ActorAlign.CENTER});
         this._eRing.connect('repaint', area => this._drawBadgeRing(area, 4.0, 12.5));
         const heroInfo = new St.BoxLayout({vertical: true, style: 'spacing: 1px;', y_align: Clutter.ActorAlign.CENTER, x_expand: true});
-        this._eKicker = new St.Label({text: 'iait-lac · On Track ●', style_class: 'attedno-sub'});
+        this._eKicker = new St.Label({text: 'student · On Track ●', style_class: 'attedno-sub'});
         this._eClock = new St.Label({text: '00:00:00', style_class: 'attedno-hero-clock'});
         heroInfo.add_child(this._eKicker);
         heroInfo.add_child(this._eClock);

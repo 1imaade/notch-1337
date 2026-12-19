@@ -6,6 +6,7 @@ from __future__ import annotations
 import compileall
 import os
 import shutil
+import subprocess
 import tempfile
 import zipapp
 from pathlib import Path
@@ -14,9 +15,27 @@ ROOT = Path(__file__).resolve().parent.parent
 DIST = ROOT / "dist"
 
 
-def build_pyz(output_path: Path | None = None) -> Path:
+def _resolve_git_commit() -> str:
+    try:
+        res = subprocess.run(
+            ["git", "-C", str(ROOT), "rev-parse", "HEAD"],
+            capture_output=True,
+            text=True,
+            timeout=2.0,
+            check=False,
+        )
+        sha = (res.stdout or "").strip()
+        if len(sha) == 40:
+            return sha
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return ""
+
+
+def build_pyz(output_path: Path | None = None, commit_sha: str | None = None) -> Path:
     DIST.mkdir(parents=True, exist_ok=True)
     target = output_path or (DIST / "1337-attedno.pyz")
+    sha = (commit_sha if commit_sha is not None else _resolve_git_commit()).strip()
 
     with tempfile.TemporaryDirectory(prefix="attedno-build-") as tmp:
         stage = Path(tmp) / "stage"
@@ -24,6 +43,10 @@ def build_pyz(output_path: Path | None = None) -> Path:
             ROOT / "attedno",
             stage / "attedno",
             ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+        )
+        (stage / "attedno" / "_build_info.py").write_text(
+            f'"""Build metadata generated during zipapp packaging."""\n\nBUILD_COMMIT = {sha!r}\n',
+            encoding="utf-8",
         )
         ext_dir = ROOT / "extension"
         if ext_dir.is_dir():

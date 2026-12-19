@@ -104,8 +104,22 @@ def parse_attendo_profile_html(html: str, synced_at_ts: float | None = None) -> 
     now_ts = time.time() if synced_at_ts is None else synced_at_ts
     stream = _decode_rsc_payload(html)
 
+    login_objs = [
+        obj
+        for obj in _extract_json_objects_containing(stream, '"login"')
+        if isinstance(obj.get("login"), str)
+        and (
+            "campus" in obj
+            or "promoYear" in obj
+            or "role" in obj
+            or "img" in obj
+            or "email" in obj
+        )
+    ]
+    student_obj: dict[str, Any] = login_objs[0] if login_objs else {}
+
     login_match = _LOGIN_RE.search(stream)
-    login = login_match.group(1) if login_match else ""
+    login = str(student_obj.get("login") or (login_match.group(1) if login_match else ""))
 
     est_match = _EST_RE.search(stream)
     today_estimation = est_match.group(1) if (est_match and est_match.group(1)) else None
@@ -114,26 +128,38 @@ def parse_attendo_profile_html(html: str, synced_at_ts: float | None = None) -> 
     today_hours = float(today_hrs_match.group(1)) if today_hrs_match else 0.0
 
     target_match = _TARGET_RE.search(html) or _TARGET_RE.search(stream) or _LOGTIME_CLAIM_RE.search(stream)
-    target_hours = float(target_match.group(1)) if target_match else DEFAULT_PERIOD_TARGET_HOURS
+    campus_dict = student_obj.get("campus") if isinstance(student_obj.get("campus"), dict) else {}
+    if campus_dict and campus_dict.get("logtimeToClaim") is not None and not (_TARGET_RE.search(html) or _TARGET_RE.search(stream)):
+        target_hours = float(campus_dict["logtimeToClaim"])
+    else:
+        target_hours = float(target_match.group(1)) if target_match else DEFAULT_PERIOD_TARGET_HOURS
 
     name_m = _STUDENT_NAME_RE.search(stream)
-    display_name = name_m.group(1).strip() if name_m else ""
+    display_name = str(student_obj.get("name") or (name_m.group(1) if name_m else "")).strip()
 
-    promo_m = _PROMO_YEAR_RE.search(stream)
-    cohort = f"Promo {promo_m.group(1)}" if promo_m else ""
+    promo_raw = student_obj.get("promoYear")
+    if promo_raw:
+        cohort = f"Promo {promo_raw}"
+    else:
+        promo_m = _PROMO_YEAR_RE.search(stream)
+        cohort = f"Promo {promo_m.group(1)}" if promo_m else ""
 
     img_m = _STUDENT_IMG_RE.search(stream)
-    avatar_url = img_m.group(1).strip() if img_m else ""
+    avatar_url = str(student_obj.get("img") or (img_m.group(1) if img_m else "")).strip()
 
     camp_m = _CAMPUS_OBJ_RE.search(stream) or _CAMPUS_DT_RE.search(html) or _CAMPUS_DT_RE.search(stream)
-    raw_campus = camp_m.group(1).strip() if camp_m else ""
+    raw_campus = str(campus_dict.get("name") or (camp_m.group(1) if camp_m else "")).strip()
     if raw_campus and not raw_campus.startswith("1337"):
         campus = f"1337 {raw_campus}"
     else:
         campus = raw_campus
 
-    lvl_m = _LEVEL_RE.search(stream)
-    level = round(float(lvl_m.group(1)), 2) if lvl_m else None
+    lvl_raw = student_obj.get("level")
+    if isinstance(lvl_raw, (int, float)):
+        level: float | None = round(float(lvl_raw), 2)
+    else:
+        lvl_m = _LEVEL_RE.search(stream)
+        level = round(float(lvl_m.group(1)), 2) if lvl_m else None
 
     periods = _extract_json_objects_containing(stream, '"weekStart"')
     candidates = [

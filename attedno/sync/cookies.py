@@ -34,9 +34,13 @@ def web_cookie_db_path() -> Path:
 
 
 def save_local_cookies(cookies: dict[str, tuple[str, str]], db_path: Path | None = None) -> None:
-    """Persist harvested cookies (name -> (domain, value)) in local SQLite store."""
+    """Persist harvested cookies (name -> (domain, value)) in local SQLite store with 0600 permissions."""
     path = db_path or web_cookie_db_path()
     path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(path.parent, 0o700)
+    except OSError:
+        pass
     conn = sqlite3.connect(path)
     try:
         conn.execute(
@@ -63,6 +67,10 @@ def save_local_cookies(cookies: dict[str, tuple[str, str]], db_path: Path | None
         conn.commit()
     finally:
         conn.close()
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
 
 
 def load_local_cookies(db_path: Path | None = None) -> CookiePair:
@@ -70,6 +78,11 @@ def load_local_cookies(db_path: Path | None = None) -> CookiePair:
     path = db_path or web_cookie_db_path()
     if not path.exists():
         return CookiePair()
+    try:
+        if (path.stat().st_mode & 0o077) != 0:
+            os.chmod(path, 0o600)
+    except OSError:
+        pass
     conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
     attendo_token: str | None = None
     intra_session: str | None = None
@@ -288,8 +301,10 @@ def read_chromium_cookies_from_db(
     db_path: Path,
     aes_key: bytes,
     source_name: str = "chromium",
+    now_ts: float | None = None,
 ) -> CookiePair:
-    """Read and decrypt Chromium Cookies SQLite DB for attendo and intra tokens."""
+    """Read and decrypt non-expired Chromium Cookies SQLite DB for attendo and intra tokens."""
+    now = time.time() if now_ts is None else now_ts
     conn, tmp_dir = _open_sqlite_readonly_copy(db_path)
     attendo_token: str | None = None
     intra_session: str | None = None
@@ -297,16 +312,27 @@ def read_chromium_cookies_from_db(
         row = conn.execute("SELECT value FROM meta WHERE key = 'version'").fetchone()
         db_version = int(row[0]) if row and str(row[0]).isdigit() else 20
 
+        cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(cookies)").fetchall()}
+        has_expiry = "expires_utc" in cols
+        select_cols = (
+            "host_key, name, value, encrypted_value, expires_utc"
+            if has_expiry
+            else "host_key, name, value, encrypted_value, 0 AS expires_utc"
+        )
         rows = conn.execute(
-            """
-            SELECT host_key, name, value, encrypted_value
+            f"""
+            SELECT {select_cols}
             FROM cookies
             WHERE (host_key LIKE '%attendo.1337.ma' OR host_key LIKE '%intra.42.fr')
               AND name IN ('student_token', '_intra_42_session_production')
             ORDER BY last_access_utc DESC
             """
         ).fetchall()
-        for host_key, name, plain_val, enc_val in rows:
+        for host_key, name, plain_val, enc_val, expires_utc in rows:
+            if expires_utc and int(expires_utc) > 0:
+                unix_exp = (float(expires_utc) / 1_000_000.0) - 11644473600.0
+                if unix_exp < now:
+                    continue
             val = plain_val if plain_val else decrypt_chromium_cookie_value(bytes(enc_val or b""), aes_key, db_version)
             if not val:
                 continue
@@ -322,13 +348,17 @@ def read_chromium_cookies_from_db(
     return CookiePair(attendo_token=attendo_token, intra_session=intra_session, source=source_name)
 
 
-def extract_portal_cookies(preference: BrowserChoice = "auto") -> CookiePair:
+def extract_portal_cookies(
+    preference: BrowserChoice = "auto",
+    *,
+    include_webkit: bool = True,
+) -> CookiePair:
     """Resolve Attendo & Intra session cookies from WebKit store, Firefox, or Chromium."""
     attendo_tok: str | None = None
     intra_tok: str | None = None
     sources: list[str] = []
 
-    if preference in ("auto", "webkit"):
+    if include_webkit and preference in ("auto", "webkit"):
         wk = load_local_cookies()
         if wk.attendo_token:
             attendo_tok = wk.attendo_token

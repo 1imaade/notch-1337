@@ -11,7 +11,7 @@ import sys
 import zipfile
 from pathlib import Path
 
-from ..constants import APP_DISPLAY_NAME, APP_SLUG, xdg_data_dir
+from ..constants import APP_DISPLAY_NAME, APP_SLUG, xdg_cache_dir, xdg_config_dir, xdg_data_dir
 
 EXTENSION_UUID = "attedno@1337.ma"
 SYSTEMD_UNIT_NAME = "attedno.service"
@@ -332,6 +332,12 @@ def install_global_shortcut(binding: str = "<Alt>space") -> None:
             if "<Alt>space" in wm_keys:
                 wm.set_strv("activate-window-menu", [k for k in wm_keys if k != "<Alt>space"])
                 Gio.Settings.sync()
+        elif binding == "<Super>space":
+            wm = Gio.Settings.new("org.gnome.desktop.wm.keybindings")
+            wm_keys = list(wm.get_strv("switch-input-source"))
+            if "<Super>space" in wm_keys:
+                wm.set_strv("switch-input-source", [k for k in wm_keys if k != "<Super>space"])
+                Gio.Settings.sync()
 
         kb = Gio.Settings.new_with_path(item_schema, item_path)
         kb.set_string("name", "Toggle notch | 1337")
@@ -369,9 +375,14 @@ def install_desktop_entries(enable_autostart: bool = True) -> tuple[Path, Path |
     auto_dir = Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config")) / "autostart"
     auto_file = auto_dir / f"{APP_SLUG}.desktop"
     if enable_autostart:
+        unit_path = install_systemd_service(enable=True)
+        if unit_path is not None:
+            # systemd --user owns lifecycle; remove duplicate XDG autostart to avoid login race.
+            if auto_file.exists():
+                auto_file.unlink()
+            return app_file, unit_path
         auto_dir.mkdir(parents=True, exist_ok=True)
         auto_file.write_text(desktop_entry_content(autostart=True), encoding="utf-8")
-        install_systemd_service(enable=True)
         return app_file, auto_file
 
     if auto_file.exists():
@@ -383,3 +394,89 @@ def install_desktop_entries(enable_autostart: bool = True) -> tuple[Path, Path |
 def sync_autostart_setting(enabled: bool) -> None:
     """Enable or disable the GNOME autostart desktop entry and systemd user service."""
     install_desktop_entries(enable_autostart=enabled)
+
+
+def remove_global_shortcut() -> None:
+    """Unregister the attedno-toggle GNOME custom shortcut if present."""
+    try:
+        from gi.repository import Gio
+
+        base_schema = "org.gnome.settings-daemon.plugins.media-keys"
+        item_schema = "org.gnome.settings-daemon.plugins.media-keys.custom-keybinding"
+        item_path = "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/attedno-toggle/"
+
+        media = Gio.Settings.new(base_schema)
+        paths = list(media.get_strv("custom-keybindings"))
+        if item_path in paths:
+            media.set_strv("custom-keybindings", [p for p in paths if p != item_path])
+
+        kb = Gio.Settings.new_with_path(item_schema, item_path)
+        for key in ("name", "command", "binding"):
+            kb.reset(key)
+        Gio.Settings.sync()
+    except Exception:
+        pass
+
+
+def uninstall_widget(*, stop_service: bool = False) -> list[Path]:
+    """Remove installed binaries, entries, extension, shortcut, systemd unit, and local data."""
+    removed: list[Path] = []
+    remove_global_shortcut()
+
+    if shutil.which("gnome-extensions"):
+        subprocess.run(
+            ["gnome-extensions", "disable", EXTENSION_UUID],
+            check=False,
+            capture_output=True,
+        )
+
+    data_home = Path(os.environ.get("XDG_DATA_HOME") or (Path.home() / ".local/share"))
+    cfg_home = Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config"))
+
+    file_targets = [
+        Path.home() / ".local" / "bin" / "attedno",
+        data_home / "applications" / f"{APP_SLUG}.desktop",
+        cfg_home / "autostart" / f"{APP_SLUG}.desktop",
+    ]
+    for path in file_targets:
+        if path.exists() or path.is_symlink():
+            try:
+                path.unlink()
+                removed.append(path)
+            except OSError:
+                pass
+
+    dir_targets = [
+        data_home / "gnome-shell" / "extensions" / EXTENSION_UUID,
+        data_home / "notch-1337-src",
+        xdg_config_dir(),
+        xdg_data_dir(),
+        xdg_cache_dir(),
+    ]
+    for dpath in dir_targets:
+        if dpath.exists():
+            shutil.rmtree(dpath, ignore_errors=True)
+            removed.append(dpath)
+
+    unit_path = cfg_home / "systemd" / "user" / SYSTEMD_UNIT_NAME
+    if shutil.which("systemctl"):
+        subprocess.run(
+            ["systemctl", "--user", "disable", SYSTEMD_UNIT_NAME],
+            check=False,
+            capture_output=True,
+        )
+    if unit_path.exists():
+        try:
+            unit_path.unlink()
+            removed.append(unit_path)
+        except OSError:
+            pass
+    if shutil.which("systemctl"):
+        subprocess.run(["systemctl", "--user", "daemon-reload"], check=False, capture_output=True)
+        if stop_service:
+            subprocess.run(
+                ["systemctl", "--user", "stop", SYSTEMD_UNIT_NAME],
+                check=False,
+                capture_output=True,
+            )
+    return removed
