@@ -14,7 +14,7 @@ gi.require_version("Gdk", "3.0")
 from gi.repository import Gdk, GLib, Gtk
 
 from ..models import AppConfig, DashboardState
-from .brand_kit import notch_ear_path, rounded_rect, status_rgb, stroke_notch_ear_outline
+from .brand_kit import TOP_BAR_RGB, notch_ear_path, rounded_rect, status_rgb, stroke_notch_ear_outline
 
 PILL_CSS = """
 window, .pill-root {
@@ -193,14 +193,11 @@ class TopBarPillWindow(Gtk.Window):
             cr.set_source_rgba(1.0, 1.0, 1.0, 0.16)
             cr.stroke()
         else:
-            ear = 9.0
-            br = 10.0
+            ear = 11.0
+            br = 13.0
             notch_ear_path(cr, w, h, ear=ear, br=br)
-            cr.set_source_rgba(0.0, 0.0, 0.0, 0.96)
+            cr.set_source_rgba(*TOP_BAR_RGB, 0.99)
             cr.fill()
-            cr.set_line_width(1.0)
-            cr.set_source_rgba(1.0, 1.0, 1.0, 0.16)
-            stroke_notch_ear_outline(cr, w, h, ear=ear, br=br)
         cr.restore()
         return False
 

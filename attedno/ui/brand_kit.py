@@ -26,6 +26,8 @@ BRAND_PALETTE = {
     "sky": (79 / 255, 179 / 255, 255 / 255),   # #4FB3FF (Portal / link accent)
 }
 
+TOP_BAR_RGB = (19 / 255.0, 19 / 255.0, 19 / 255.0)  # #131313 GNOME Shell top bar
+
 BRAND_CSS = """
 window, .glass-window {
     background-color: transparent;
@@ -1580,23 +1582,32 @@ class CircularAvatar(Gtk.DrawingArea):
         src = (display_name or login or "42").strip()
         parts = [p for p in src.replace("-", " ").split() if p]
         if len(parts) >= 2:
-            self._initials = (parts[0][0] + parts[1][0]).upper()
+            new_initials = (parts[0][0] + parts[1][0]).upper()
         elif parts:
-            self._initials = parts[0][:2].upper()
+            new_initials = parts[0][:2].upper()
         else:
-            self._initials = "42"
+            new_initials = "42"
+
+        changed = new_initials != self._initials
+        self._initials = new_initials
 
         if avatar_path != self._loaded_path:
+            changed = True
             self._loaded_path = avatar_path
             self._pixbuf = None
             if avatar_path and Path(avatar_path).is_file():
                 try:
-                    self._pixbuf = GdkPixbuf.Pixbuf.new_from_file_at_scale(
-                        avatar_path, self._size, self._size, False
-                    )
+                    raw = GdkPixbuf.Pixbuf.new_from_file(avatar_path)
+                    rw, rh = raw.get_width(), raw.get_height()
+                    if rw > 0 and rh > 0:
+                        if rw != rh:
+                            side = min(rw, rh)
+                            raw = raw.new_subpixbuf((rw - side) // 2, (rh - side) // 2, side, side)
+                        self._pixbuf = raw.scale_simple(self._size, self._size, GdkPixbuf.InterpType.BILINEAR)
                 except GLib.Error:
                     self._pixbuf = None
-        self.queue_draw()
+        if changed:
+            self.queue_draw()
 
     def _on_draw(self, _w: Gtk.Widget, cr: cairo.Context) -> bool:
         alloc = self.get_allocation()

@@ -15,6 +15,12 @@ gi.require_version("Gdk", "3.0")
 gi.require_version("GdkPixbuf", "2.0")
 from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gtk
 
+try:
+    gi.require_version("GdkX11", "3.0")
+    from gi.repository import GdkX11 as _GdkX11
+except (ImportError, ValueError):
+    _GdkX11 = None
+
 from ..i18n import is_rtl, tr
 from ..math_core import compute_session_net_seconds
 from ..models import AppConfig, DashboardState
@@ -22,6 +28,7 @@ from ..time_utils import casablanca_now, format_hm_compact, format_hms, format_h
 from .brand_kit import (
     BRAND_PALETTE,
     PROFILE_MESH_PALETTES,
+    TOP_BAR_RGB,
     CapsuleFillBar,
     CircularAvatar,
     DualArcGauge,
@@ -514,11 +521,20 @@ class NotchWindow(Gtk.Window):
         self._intro_played = False
         self._active_tab = "now"
         self._tab_seen: set[str] = set()
+        self._last_sessions_sig: tuple | None = None
+        self._last_profile_sig: tuple | None = None
+        self._last_window_w = 0
         self._profile_bg_alpha = 0.0
         self._bg_anim_from = 0.0
         self._bg_anim_to = 0.0
         self._bg_anim_start = 0.0
         self._bg_anim_timer = 0
+        self._morph_t = 1.0
+        self._morph_from = 1.0
+        self._morph_to = 1.0
+        self._morph_start = 0.0
+        self._morph_dur = 0.21
+        self._morph_timer = 0
         self.connect("destroy", self._on_window_destroy)
         self.connect("hide", self._on_window_hide)
 
@@ -537,6 +553,7 @@ class NotchWindow(Gtk.Window):
         self.connect("draw", self._clear_bg)
         self.connect("key-press-event", self._on_key)
         self.connect("focus-out-event", self._on_focus_out)
+        self.connect("size-allocate", self._on_size_allocate)
 
         self._root_stack = Gtk.Stack()
         self._root_stack.set_transition_type(
@@ -546,16 +563,15 @@ class NotchWindow(Gtk.Window):
         self._root_stack.set_vhomogeneous(False)
         self._root_stack.set_hhomogeneous(False)
         self._root_stack.set_interpolate_size(True)
-        self._root_stack.add_named(self._build_intro_sheet(), "intro")
         self._root_stack.add_named(self._build_expanded_sheet(), "expanded")
+        self._root_stack.add_named(self._build_intro_sheet(), "intro")
         self._root_stack.set_visible_child_name("expanded")
 
         self._revealer = Gtk.Revealer()
-        self._revealer.set_transition_type(Gtk.RevealerTransitionType.SLIDE_DOWN)
-        self._revealer.set_transition_duration(220)
-        self._revealer.set_reveal_child(False)
+        self._revealer.set_transition_type(Gtk.RevealerTransitionType.NONE)
+        self._revealer.set_transition_duration(0)
+        self._revealer.set_reveal_child(True)
         self._revealer.add(self._root_stack)
-        self._revealer.connect("notify::child-revealed", self._on_reveal_done)
         self.add(self._revealer)
 
     def _clear_bg(self, _w: Gtk.Widget, cr: cairo.Context) -> bool:
@@ -587,6 +603,9 @@ class NotchWindow(Gtk.Window):
         if self._bg_anim_timer:
             GLib.source_remove(self._bg_anim_timer)
             self._bg_anim_timer = 0
+        if self._morph_timer:
+            GLib.source_remove(self._morph_timer)
+            self._morph_timer = 0
         if self._intro_timer:
             GLib.source_remove(self._intro_timer)
             self._intro_timer = 0
@@ -641,12 +660,34 @@ class NotchWindow(Gtk.Window):
         self._stop_pointer_guard()
         self._notify_visibility(False)
 
+    def _current_btn_down(self) -> bool:
+        display = Gdk.Display.get_default()
+        screen = self.get_screen()
+        if display is None or screen is None:
+            return False
+        seat = display.get_default_seat()
+        ptr = seat.get_pointer() if seat else None
+        root = screen.get_root_window()
+        if ptr is None or root is None:
+            return False
+        try:
+            _, _px, _py, mask = root.get_device_position(ptr)
+            btn_mask = (
+                Gdk.ModifierType.BUTTON1_MASK
+                | Gdk.ModifierType.BUTTON2_MASK
+                | Gdk.ModifierType.BUTTON3_MASK
+            )
+            return bool(mask & btn_mask)
+        except Exception:
+            return False
+
     def _start_pointer_guard(self) -> None:
         self._stop_pointer_guard()
         self._pointer_was_inside = False
         self._outside_since = 0.0
-        self._prev_btn_down = False
-        self._pointer_guard_id = GLib.timeout_add(80, self._poll_pointer_guard)
+        # Seed with current button state so opening via click never triggers a false outside press.
+        self._prev_btn_down = self._current_btn_down()
+        self._pointer_guard_id = GLib.timeout_add(65, self._poll_pointer_guard)
 
     def _stop_pointer_guard(self) -> None:
         if getattr(self, "_pointer_guard_id", 0):
@@ -673,7 +714,7 @@ class NotchWindow(Gtk.Window):
         _, px, py, mask = root.get_device_position(ptr)
         wx, wy = self.get_position()
         ww, wh = self.get_size()
-        margin = 14
+        margin = 24
         inside = (wx - margin <= px <= wx + ww + margin) and (0 <= py <= wy + wh + margin)
         now_m = time.monotonic()
         btn_mask = (
@@ -690,39 +731,44 @@ class NotchWindow(Gtk.Window):
             self._outside_since = 0.0
             return True
 
-        # Only close on a fresh click outside (ignoring drags or clicks on the inside-bar trigger).
-        if (now_m - self._last_shown_mono) >= 0.20 and fresh_press:
+        # Only close on an explicit click outside (ignoring drags or clicks on the inside-bar trigger).
+        if (now_m - self._last_shown_mono) >= 0.25 and fresh_press:
             if self._is_pointer_over_trigger and self._is_pointer_over_trigger(px, py):
                 return True
             self.hide_smooth()
             self._pointer_guard_id = 0
             return False
-
-        # Hovering into the Notch and then moving the mouse away closes it smoothly.
-        if self._pointer_was_inside and not btn_down:
-            if self._outside_since <= 0.0:
-                self._outside_since = now_m
-            elif (now_m - self._outside_since) >= 0.25:
-                self.hide_smooth()
-                self._pointer_guard_id = 0
-                return False
         return True
 
     def _on_focus_out(self, _w: Gtk.Widget, _ev: Gdk.EventFocus) -> bool:
-        if (time.monotonic() - self._last_shown_mono) < 0.30:
-            return False
-        self.hide_smooth()
+        # Ignore spurious X11 focus-out events (notifications, Alt+Space release, tooltips);
+        # closing is handled cleanly by pointer click-away, hover-away, Escape, or the bar trigger.
         return False
+
+    def _on_size_allocate(self, _w: Gtk.Widget, alloc: Gdk.Rectangle) -> None:
+        if not self.get_visible() or self._closing or alloc.width <= 0:
+            return
+        self._last_window_w = alloc.width
+        display = Gdk.Display.get_default()
+        if display is None:
+            return
+        mon = display.get_primary_monitor() or (display.get_monitor(0) if display.get_n_monitors() > 0 else None)
+        if mon is None:
+            return
+        geom = mon.get_geometry()
+        work = mon.get_workarea()
+        x = geom.x + (geom.width - alloc.width) // 2
+        y = max(geom.y, work.y)
+        cur_x, cur_y = self.get_position()
+        if abs(cur_x - x) > 1 or abs(cur_y - y) > 1:
+            GLib.idle_add(lambda nx=x, ny=y: (self.move(nx, ny), False)[1] if self.get_visible() else False)
 
     def _present_now(self) -> None:
         win = self.get_window()
-        if win is not None:
+        if win is not None and _GdkX11 is not None:
             try:
-                gi.require_version("GdkX11", "3.0")
-                from gi.repository import GdkX11
-
-                if isinstance(win, GdkX11.X11Window):
-                    self.present_with_time(GdkX11.x11_get_server_time(win))
+                if isinstance(win, _GdkX11.X11Window):
+                    self.present_with_time(_GdkX11.x11_get_server_time(win))
                     return
             except Exception:
                 pass
@@ -736,17 +782,69 @@ class NotchWindow(Gtk.Window):
         if nxt != idx:
             self._switch_tab(order[nxt])
 
+    def _apply_morph_visuals(self) -> None:
+        t = max(0.0, min(1.0, self._morph_t))
+        content_alpha = max(0.0, min(1.0, (t - 0.86) / 0.14))
+        if hasattr(self, "_hdr_ev"):
+            self._hdr_ev.set_opacity(content_alpha)
+        if hasattr(self, "_right_stack"):
+            self._right_stack.set_opacity(content_alpha)
+        if hasattr(self, "_intro_area"):
+            self._intro_area.set_opacity(content_alpha)
+        if hasattr(self, "_e_shell"):
+            self._e_shell.queue_draw()
+        if hasattr(self, "_intro_shell"):
+            self._intro_shell.queue_draw()
+
+    def _tick_morph(self) -> bool:
+        elapsed = time.monotonic() - self._morph_start
+        p = min(1.0, max(0.0, elapsed / max(0.01, self._morph_dur)))
+        # Ease-out quartic on open for fluid deceleration; smooth cubic on close
+        if self._morph_to >= self._morph_from:
+            eased = 1.0 - (1.0 - p) ** 4
+        else:
+            eased = 1.0 - (1.0 - p) ** 3
+        self._morph_t = self._morph_from + (self._morph_to - self._morph_from) * eased
+        self._apply_morph_visuals()
+        if p >= 1.0:
+            self._morph_t = self._morph_to
+            self._morph_timer = 0
+            self._apply_morph_visuals()
+            if self._closing and self._morph_to <= 0.001:
+                self._finish_hide()
+            return False
+        return True
+
+    def _start_morph(self, target: float, duration_sec: float, instant: bool = False) -> None:
+        if self._morph_timer:
+            GLib.source_remove(self._morph_timer)
+            self._morph_timer = 0
+        if instant or not self._animations_enabled():
+            self._morph_t = target
+            self._morph_from = target
+            self._morph_to = target
+            self._apply_morph_visuals()
+            if self._closing and target <= 0.001:
+                self._finish_hide()
+            return
+        self._morph_from = self._morph_t
+        self._morph_to = target
+        self._morph_dur = max(0.05, duration_sec)
+        self._morph_start = time.monotonic()
+        self._apply_morph_visuals()
+        self._morph_timer = GLib.timeout_add(16, self._tick_morph)
+
     def _finish_hide(self) -> None:
+        if self._morph_timer:
+            GLib.source_remove(self._morph_timer)
+            self._morph_timer = 0
         if getattr(self, "_close_fallback_id", 0):
             GLib.source_remove(self._close_fallback_id)
             self._close_fallback_id = 0
         self._closing = False
+        self._morph_t = 0.0
         self._tab_seen.clear()
         self.hide()
-
-    def _on_reveal_done(self, revealer: Gtk.Revealer, _param) -> None:
-        if self._closing and not revealer.get_child_revealed():
-            self._finish_hide()
 
     def hide_smooth(self) -> None:
         if self._open_delay_id:
@@ -758,18 +856,7 @@ class NotchWindow(Gtk.Window):
         if self._closing:
             return
         self._closing = True
-        self._revealer.set_transition_duration(140 if self._animations_enabled() else 0)
-        self._revealer.set_reveal_child(False)
-        if not self._animations_enabled():
-            self._finish_hide()
-        else:
-            def _fallback() -> bool:
-                self._close_fallback_id = 0
-                if self._closing:
-                    self._finish_hide()
-                return False
-
-            self._close_fallback_id = GLib.timeout_add(180, _fallback)
+        self._start_morph(0.0, 0.19, instant=False)
 
     @staticmethod
     def _draw_1337_logo(cr: cairo.Context, x: float, y: float, h: float = 23.0, alpha: float = 1.0) -> float:
@@ -787,13 +874,14 @@ class NotchWindow(Gtk.Window):
         shell.set_app_paintable(True)
         shell.get_style_context().add_class("notch-surface")
         shell.connect("draw", self._draw_intro_shell)
+        self._intro_shell = shell
 
         ev = Gtk.EventBox()
         ev.set_visible_window(False)
         ev.connect("button-press-event", lambda *_: (self._finish_intro(skip_to_expanded=True), True)[1])
 
         self._intro_area = Gtk.DrawingArea()
-        self._intro_area.set_size_request(408, 178)
+        self._intro_area.set_size_request(408, 198)
         self._intro_area.connect("draw", self._draw_intro)
         ev.add(self._intro_area)
         shell.pack_start(ev, True, True, 0)
@@ -906,12 +994,12 @@ class NotchWindow(Gtk.Window):
         self._intro_start = time.monotonic()
         self._root_stack.set_transition_duration(0)
         self._root_stack.set_visible_child_name("intro")
-        self._root_stack.set_transition_duration(280 if self._animations_enabled() else 0)
+        self._root_stack.set_transition_duration(200 if self._animations_enabled() else 0)
         self._intro_area.queue_draw()
 
         def _tick() -> bool:
             elapsed = time.monotonic() - self._intro_start
-            t = min(1.0, max(0.0, elapsed / 2.65))
+            t = min(1.0, max(0.0, elapsed / 1.65))
             self._intro_progress = t
             self._intro_area.queue_draw()
             if t >= 1.0:
@@ -982,19 +1070,19 @@ class NotchWindow(Gtk.Window):
         hdr.pack_end(close_btn, False, False, 0)
         hdr.pack_end(prefs_btn, False, False, 0)
         hdr.pack_end(self._e_period_chip, False, False, 2)
-        hdr_ev = Gtk.EventBox()
-        hdr_ev.set_visible_window(False)
-        hdr_ev.add_events(Gdk.EventMask.SCROLL_MASK | Gdk.EventMask.SMOOTH_SCROLL_MASK)
-        hdr_ev.connect("scroll-event", self._on_header_scroll)
-        hdr_ev.add(hdr)
-        self._e_shell.pack_start(hdr_ev, False, False, 0)
+        self._hdr_ev = Gtk.EventBox()
+        self._hdr_ev.set_visible_window(False)
+        self._hdr_ev.add_events(Gdk.EventMask.SCROLL_MASK | Gdk.EventMask.SMOOTH_SCROLL_MASK)
+        self._hdr_ev.connect("scroll-event", self._on_header_scroll)
+        self._hdr_ev.add(hdr)
+        self._e_shell.pack_start(self._hdr_ev, False, False, 0)
 
         # Single-column Tab Stack: Today | Week | Stats | Sessions | Profile
         self._right_stack = Gtk.Stack()
         self._right_stack.set_transition_type(
             Gtk.StackTransitionType.SLIDE_LEFT_RIGHT if self._animations_enabled() else Gtk.StackTransitionType.NONE
         )
-        self._right_stack.set_transition_duration(180 if self._animations_enabled() else 0)
+        self._right_stack.set_transition_duration(140 if self._animations_enabled() else 0)
         self._right_stack.set_vhomogeneous(False)
         self._right_stack.set_interpolate_size(True)
         self._right_stack.add_named(self._build_today_card(), "now")
@@ -1195,60 +1283,81 @@ class NotchWindow(Gtk.Window):
                     return True
         return False
 
-    def _paint_notch_shell_bg(self, widget: Gtk.Widget, cr: cairo.Context, alpha: float = 0.0) -> None:
+    def _paint_notch_shell_bg(
+        self,
+        widget: Gtk.Widget,
+        cr: cairo.Context,
+        alpha: float = 0.0,
+        morph_t: float = 1.0,
+    ) -> None:
         alloc = widget.get_allocation()
         w = float(alloc.width)
         h = float(alloc.height)
         if w <= 4 or h <= 4:
             return
-        ear = 14.0
-        br = 22.0
-        cr.save()
-        notch_ear_path(cr, w, h, ear=ear, br=br)
-        cr.set_source_rgb(0.0, 0.0, 0.0)
-        cr.fill()
-        cr.restore()
+        t = max(0.0, min(1.0, morph_t))
+        # Snappier horizontal spread + smooth vertical drop matching Dynamic Notch physics
+        tw = 1.0 - (1.0 - t) ** 1.45
+        th = t
+        start_w = min(w, 148.0)
+        start_h = min(h, 24.0)
+        cur_w = start_w + (w - start_w) * tw
+        cur_h = start_h + (h - start_h) * th
+        cur_ear = 11.0 + (18.0 - 11.0) * t
+        cur_br = 13.0 + (34.0 - 13.0) * t
+        cur_x = (w - cur_w) / 2.0
 
-        if alpha > 0.004:
+        cr.save()
+        cr.translate(cur_x, 0.0)
+        notch_ear_path(cr, cur_w, cur_h, ear=cur_ear, br=cur_br)
+        cr.set_source_rgb(*TOP_BAR_RGB)
+        cr.fill()
+
+        if alpha > 0.004 and t > 0.12:
             seed_txt = getattr(self, "_profile_login", "") or "student"
             paint_profile_mesh(
                 cr,
-                w,
-                h,
+                cur_w,
+                cur_h,
                 seed_txt,
-                radius=br,
-                ear=ear,
+                radius=cur_br,
+                ear=cur_ear,
                 top_flat=True,
-                alpha=alpha,
+                alpha=alpha * min(1.0, (t - 0.12) / 0.88),
                 base_black=False,
             )
-            fade_h = max(14.0, h * 0.08)
+            fade_h = max(14.0, cur_h * 0.08)
             cr.save()
-            notch_ear_path(cr, w, h, ear=ear, br=br)
+            notch_ear_path(cr, cur_w, cur_h, ear=cur_ear, br=cur_br)
             cr.clip()
+            tr_r, tr_g, tr_b = TOP_BAR_RGB
             top_grad = cairo.LinearGradient(0.0, 0.0, 0.0, fade_h)
-            top_grad.add_color_stop_rgba(0.0, 0.0, 0.0, 0.0, 1.0 * alpha)
-            top_grad.add_color_stop_rgba(0.35, 0.0, 0.0, 0.0, 0.72 * alpha)
-            top_grad.add_color_stop_rgba(0.68, 0.0, 0.0, 0.0, 0.28 * alpha)
-            top_grad.add_color_stop_rgba(1.0, 0.0, 0.0, 0.0, 0.0)
+            top_grad.add_color_stop_rgba(0.0, tr_r, tr_g, tr_b, 1.0 * alpha)
+            top_grad.add_color_stop_rgba(0.35, tr_r, tr_g, tr_b, 0.72 * alpha)
+            top_grad.add_color_stop_rgba(0.68, tr_r, tr_g, tr_b, 0.28 * alpha)
+            top_grad.add_color_stop_rgba(1.0, tr_r, tr_g, tr_b, 0.0)
             cr.set_source(top_grad)
-            cr.rectangle(0.0, 0.0, w, fade_h)
+            cr.rectangle(0.0, 0.0, cur_w, fade_h)
             cr.fill()
             cr.restore()
 
-        cr.save()
-        cr.set_line_width(1.0)
-        cr.set_source_rgba(1.0, 1.0, 1.0, 0.20 if alpha > 0.004 else 0.12)
-        stroke_notch_ear_outline(cr, w, h, ear=ear, br=br)
+        if alpha > 0.04:
+            cr.save()
+            cr.set_line_width(1.0)
+            cr.set_source_rgba(1.0, 1.0, 1.0, 0.14 * min(1.0, alpha))
+            stroke_notch_ear_outline(cr, cur_w, cur_h, ear=cur_ear, br=cur_br)
+            cr.restore()
         cr.restore()
 
     def _draw_intro_shell(self, widget: Gtk.Widget, cr: cairo.Context) -> bool:
-        self._paint_notch_shell_bg(widget, cr, alpha=0.0)
+        morph_t = getattr(self, "_morph_t", 1.0)
+        self._paint_notch_shell_bg(widget, cr, alpha=0.0, morph_t=morph_t)
         return False
 
     def _draw_shell_surface(self, widget: Gtk.Widget, cr: cairo.Context) -> bool:
         alpha = getattr(self, "_profile_bg_alpha", 0.0)
-        self._paint_notch_shell_bg(widget, cr, alpha=alpha)
+        morph_t = getattr(self, "_morph_t", 1.0)
+        self._paint_notch_shell_bg(widget, cr, alpha=alpha, morph_t=morph_t)
         return False
 
     def _build_profile_tab(self) -> Gtk.Box:
@@ -1425,7 +1534,7 @@ class NotchWindow(Gtk.Window):
         if instant or not self._animations_enabled():
             self._right_stack.set_transition_duration(0)
             self._right_stack.set_visible_child_name(name)
-            self._right_stack.set_transition_duration(180 if self._animations_enabled() else 0)
+            self._right_stack.set_transition_duration(140 if self._animations_enabled() else 0)
         else:
             self._right_stack.set_transition_duration(180)
             self._right_stack.set_visible_child_name(name)
@@ -1490,52 +1599,49 @@ class NotchWindow(Gtk.Window):
         if not play_brand_intro:
             self._root_stack.set_visible_child_name("expanded")
         display = Gdk.Display.get_default()
-        mon = display.get_primary_monitor() or display.get_monitor(0)
+        if display is None:
+            return
+        mon = display.get_primary_monitor() or (display.get_monitor(0) if display.get_n_monitors() > 0 else None)
+        if mon is None:
+            return
         geom = mon.get_geometry()
         work = mon.get_workarea()
 
         _, nat_w = self._root_stack.get_preferred_width()
-        w = max(456, nat_w)
+        w = max(self._last_window_w or 456, nat_w)
         x = geom.x + (geom.width - w) // 2
         y = max(geom.y, work.y)
 
         if instant or not self._animations_enabled():
-            self._revealer.set_transition_duration(0)
-            self._revealer.set_reveal_child(True)
+            self._start_morph(1.0, 0.0, instant=True)
             self.show_all()
             self._sync_period_chip()
             self.move(x, y)
             self._present_now()
-            self.move(x, y)
             return
 
         was_visible = self.get_visible()
         if not was_visible:
             self._tab_seen.clear()
-        self._revealer.set_transition_duration(180)
-        if not was_visible:
-            self._revealer.set_reveal_child(False)
+            self._morph_t = 0.0
+        self._apply_morph_visuals()
         self.show_all()
+        if not play_brand_intro:
+            self._root_stack.set_transition_duration(0)
+            self._root_stack.set_visible_child_name("expanded")
+            self._root_stack.set_transition_duration(220 if self._animations_enabled() else 0)
         self._sync_period_chip()
         self.move(x, y)
         self._present_now()
-        self.move(x, y)
         if was_visible:
-            self._revealer.set_reveal_child(True)
+            self._start_morph(1.0, 0.18, instant=False)
         else:
             if play_brand_intro:
                 self._start_intro()
             self._tab_seen.add(self._active_tab)
-
-            def _open_tick() -> bool:
-                self._open_delay_id = 0
-                if not self._closing:
-                    self._revealer.set_reveal_child(True)
-                    if not play_brand_intro:
-                        self._replay_tab_widgets(self._active_tab)
-                return False
-
-            self._open_delay_id = GLib.timeout_add(16, _open_tick)
+            self._start_morph(1.0, 0.24, instant=False)
+            if not play_brand_intro:
+                self._replay_tab_widgets(self._active_tab)
 
     def update_state(self, state: DashboardState, config: AppConfig) -> None:
         lang = config.language
@@ -1660,73 +1766,98 @@ class NotchWindow(Gtk.Window):
         self._st_cred[1].set_text(pace_txt)
         self._st_rem[1].set_text(format_hours_hm(state.period_remaining_hours))
 
-        # Right Sessions
+        # Right Sessions (only rebuild widgets when displayed data changes to avoid 1Hz lag)
         self._rs_summary.set_text(
             f"Week {format_hm_compact(state.week_net_sec)} · Month {format_hm_compact(state.month_net_sec)}"
         )
-        for child in self._sess_list.get_children():
-            self._sess_list.remove(child)
-        ring_colors = [
-            (0.45, 0.50, 0.98, 0.95),
-            (0.96, 0.69, 0.25, 0.95),
-            (0.92, 0.36, 0.44, 0.95),
-            (0.31, 0.70, 1.00, 0.95),
-        ]
-        if not state.recent_sessions:
-            row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-            row.get_style_context().add_class("notch-row-item")
-            bullet = ColorRingBullet((1.0, 1.0, 1.0, 0.30))
-            bullet.set_valign(Gtk.Align.CENTER)
-            lbl = Gtk.Label(label="No active session", xalign=0)
-            lbl.get_style_context().add_class("kit-row-title")
-            tm = Gtk.Label(label=state.location or "Offline", xalign=1)
-            tm.get_style_context().add_class("notch-mono-sub")
-            row.pack_start(bullet, False, False, 0)
-            row.pack_start(lbl, True, True, 0)
-            row.pack_end(tm, False, False, 0)
-            self._sess_list.pack_start(row, False, False, 0)
-        for idx, sess in enumerate(state.recent_sessions[:4]):
-            s_dt = casablanca_now(sess.start_ts)
-            net_s = compute_session_net_seconds(sess, state.now_ts)
-            host_short = sess.host.split(".")[0] if sess.host else "campus"
-            row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-            row.get_style_context().add_class("notch-row-item")
-            bullet = ColorRingBullet(ring_colors[idx % len(ring_colors)])
-            bullet.set_valign(Gtk.Align.CENTER)
-            lbl = Gtk.Label(
-                label=f"{s_dt.strftime('%a %d %b · %H:%M')} · {host_short}{' · Live' if sess.is_live else ''}",
-                xalign=0,
+        sess_rows_data = [
+            (
+                sess.session_id,
+                sess.host.split(".")[0] if sess.host else "campus",
+                sess.is_live,
+                casablanca_now(sess.start_ts).strftime("%a %d %b · %H:%M"),
+                format_hm_compact(compute_session_net_seconds(sess, state.now_ts)),
             )
-            lbl.get_style_context().add_class("kit-row-title")
-            tm = Gtk.Label(label=format_hm_compact(net_s), xalign=1)
-            tm.get_style_context().add_class("notch-mono-sub")
-            row.pack_start(bullet, False, False, 0)
-            row.pack_start(lbl, True, True, 0)
-            row.pack_end(tm, False, False, 0)
-            self._sess_list.pack_start(row, False, False, 0)
-        self._sess_list.show_all()
+            for sess in state.recent_sessions[:4]
+        ]
+        sess_sig = (tuple(sess_rows_data), state.location or "Offline")
+        if sess_sig != self._last_sessions_sig:
+            self._last_sessions_sig = sess_sig
+            for child in self._sess_list.get_children():
+                self._sess_list.remove(child)
+            ring_colors = [
+                (0.45, 0.50, 0.98, 0.95),
+                (0.96, 0.69, 0.25, 0.95),
+                (0.92, 0.36, 0.44, 0.95),
+                (0.31, 0.70, 1.00, 0.95),
+            ]
+            if not sess_rows_data:
+                row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+                row.get_style_context().add_class("notch-row-item")
+                bullet = ColorRingBullet((1.0, 1.0, 1.0, 0.30))
+                bullet.set_valign(Gtk.Align.CENTER)
+                lbl = Gtk.Label(label="No active session", xalign=0)
+                lbl.get_style_context().add_class("kit-row-title")
+                tm = Gtk.Label(label=state.location or "Offline", xalign=1)
+                tm.get_style_context().add_class("notch-mono-sub")
+                row.pack_start(bullet, False, False, 0)
+                row.pack_start(lbl, True, True, 0)
+                row.pack_end(tm, False, False, 0)
+                self._sess_list.pack_start(row, False, False, 0)
+            for idx, (_sid, host_short, is_live, date_lbl, net_txt) in enumerate(sess_rows_data):
+                row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+                row.get_style_context().add_class("notch-row-item")
+                bullet = ColorRingBullet(ring_colors[idx % len(ring_colors)])
+                bullet.set_valign(Gtk.Align.CENTER)
+                lbl = Gtk.Label(
+                    label=f"{date_lbl} · {host_short}{' · Live' if is_live else ''}",
+                    xalign=0,
+                )
+                lbl.get_style_context().add_class("kit-row-title")
+                tm = Gtk.Label(label=net_txt, xalign=1)
+                tm.get_style_context().add_class("notch-mono-sub")
+                row.pack_start(bullet, False, False, 0)
+                row.pack_start(lbl, True, True, 0)
+                row.pack_end(tm, False, False, 0)
+                self._sess_list.pack_start(row, False, False, 0)
+            self._sess_list.show_all()
 
-        # Profile Tab
+        # Profile Tab (skip redundant redraws when profile fields are unchanged)
         self._intra_linked_flag = state.intra_linked
         self._profile_login = state.username
         disp_name = state.display_name or state.username
-        self._pr_avatar.set_profile(state.avatar_path, disp_name, state.username)
-        self._pr_name.set_text(disp_name)
-        if state.location:
-            if state.is_locked:
-                loc_markup = f"@{GLib.markup_escape_text(state.username)} · <span foreground='#F5B041'>● Paused · {GLib.markup_escape_text(state.location)}</span>"
-            else:
-                loc_markup = f"@{GLib.markup_escape_text(state.username)} · <span foreground='#4ADE80'>● {GLib.markup_escape_text(state.location)}</span>"
-        else:
-            loc_markup = f"@{GLib.markup_escape_text(state.username)} · ○ No active session"
-        self._pr_handle.set_markup(loc_markup)
-        self._pr_link_btn.set_label("↻ Sync" if (state.intra_linked or config.simulate_mode) else "Connect")
-        self._pr_lvl[1].set_text(f"{state.level:.2f}" if state.level is not None else "—")
-        self._pr_cohort[1].set_text(state.cohort or "—")
-        camp_txt = (state.campus or "1337").replace("1337 ", "")
-        self._pr_campus[1].set_text(camp_txt)
-        self._pr_cta_lbl.set_text(
-            "Open 42 Intra" if (state.intra_linked or config.simulate_mode) else "Sign in with 42 Intra"
+        camp_raw = (state.campus or "1337").strip()
+        camp_txt = camp_raw[5:].strip() if camp_raw.startswith("1337 ") else camp_raw
+        prof_sig = (
+            state.avatar_path,
+            disp_name,
+            state.username,
+            state.location,
+            state.is_locked,
+            state.intra_linked,
+            config.simulate_mode,
+            state.level,
+            state.cohort,
+            camp_txt,
         )
-        if getattr(self, "_active_tab", "now") == "profile":
-            self._e_shell.queue_draw()
+        if prof_sig != self._last_profile_sig:
+            self._last_profile_sig = prof_sig
+            self._pr_avatar.set_profile(state.avatar_path, disp_name, state.username)
+            self._pr_name.set_text(disp_name)
+            if state.location:
+                if state.is_locked:
+                    loc_markup = f"@{GLib.markup_escape_text(state.username)} · <span foreground='#F5B041'>● Paused · {GLib.markup_escape_text(state.location)}</span>"
+                else:
+                    loc_markup = f"@{GLib.markup_escape_text(state.username)} · <span foreground='#4ADE80'>● {GLib.markup_escape_text(state.location)}</span>"
+            else:
+                loc_markup = f"@{GLib.markup_escape_text(state.username)} · ○ No active session"
+            self._pr_handle.set_markup(loc_markup)
+            self._pr_link_btn.set_label("↻ Sync" if (state.intra_linked or config.simulate_mode) else "Connect")
+            self._pr_lvl[1].set_text(f"{state.level:.2f}" if state.level is not None else "—")
+            self._pr_cohort[1].set_text(state.cohort or "—")
+            self._pr_campus[1].set_text(camp_txt or "1337")
+            self._pr_cta_lbl.set_text(
+                "Open 42 Intra" if (state.intra_linked or config.simulate_mode) else "Sign in with 42 Intra"
+            )
+            if getattr(self, "_active_tab", "now") == "profile":
+                self._e_shell.queue_draw()

@@ -224,7 +224,10 @@ class AttednoApp:
         if self._bar_pill:
             self._bar_pill.update_state(state, self.config)
         if self._popover and self._popover.get_visible():
-            self._popover.update_state(state, self.config)
+            try:
+                self._popover.update_state(state, self.config)
+            except Exception:
+                pass
         if self._prefs_win:
             self._prefs_win.update_runtime_status(state=state, ext_active=self._ext_active)
         if self._onboarding_win:
@@ -340,6 +343,13 @@ class AttednoApp:
 
     def _on_sync_done(self, result: SyncResult) -> None:
         if result.attendo is not None:
+            if (
+                self._intra is not None
+                and result.attendo.login
+                and self._intra.login
+                and result.attendo.login != self._intra.login
+            ):
+                self._intra = None
             self._attendo = result.attendo
         if result.intra is not None:
             self._intra = result.intra
