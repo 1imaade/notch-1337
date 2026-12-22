@@ -66,6 +66,9 @@ class AttednoApp:
         self._popover: NotchWindow | None = None
         self._ext_active: bool = False
         self._ext_flash_ready: bool = False
+        self._cached_active_session = None
+        self._last_session_poll_ts: float = 0.0
+        self._last_seat_locked_flag: bool | None = None
 
         self._tray: TrayIndicator | None = None
         self._bar_pill: TopBarPillWindow | None = None
@@ -172,14 +175,44 @@ class AttednoApp:
             self._attendo.login if self._attendo and self._attendo.login else getpass.getuser()
         )
         uid = os.getuid()
-        active = discover_active_session(username=getpass.getuser(), uid=uid)
+        os_user = getpass.getuser()
+
+        seat_lock = None
+        if self._cached_active_session is not None:
+            seat_lock = read_seat_lock_file(
+                expected_username=self._cached_active_session.username,
+                expected_uid=self._cached_active_session.uid,
+                expected_session_id=self._cached_active_session.session_id,
+            )
+
+        seat_flipped = (
+            seat_lock is not None
+            and self._last_seat_locked_flag is not None
+            and seat_lock.locked != self._last_seat_locked_flag
+        )
+        if seat_lock is not None:
+            self._last_seat_locked_flag = seat_lock.locked
+
+        if (
+            self._cached_active_session is None
+            or seat_flipped
+            or (now_ts - self._last_session_poll_ts) >= 5.0
+        ):
+            self._cached_active_session = discover_active_session(username=os_user, uid=uid)
+            self._last_session_poll_ts = now_ts
+
+        active = self._cached_active_session
         if active:
             seat_lock = read_seat_lock_file(
                 expected_username=active.username,
                 expected_uid=active.uid,
                 expected_session_id=active.session_id,
             )
-            is_locked = seat_lock.locked if seat_lock else active.locked_hint
+            if seat_lock is not None:
+                self._last_seat_locked_flag = seat_lock.locked
+                is_locked = bool(seat_lock.locked or active.locked_hint)
+            else:
+                is_locked = bool(active.locked_hint)
             incoming_locks = seat_lock.intervals if seat_lock else ()
             records = self._ledger.upsert_live_session(
                 host=active.host,
@@ -190,6 +223,7 @@ class AttednoApp:
                 now_ts=now_ts,
                 is_locked=is_locked,
                 incoming_locks=incoming_locks,
+                flush_interval_sec=15.0,
             )
             return user, records
 
@@ -269,6 +303,10 @@ class AttednoApp:
         self._flash_is_test = False
         self._dbus.emit_idle_alert_stopped()
         self._flash_ctrl.stop()
+        try:
+            self._ledger.flush()
+        except Exception:
+            pass
 
     def trigger_idle_alert(
         self, *, idle_sec: int, is_test: bool = False, duration_sec: float = 15.0
@@ -468,6 +506,10 @@ class AttednoApp:
 
     def quit(self) -> None:
         self._flash_ctrl.stop()
+        try:
+            self._ledger.flush()
+        except Exception:
+            pass
         if self._tick_timer:
             GLib.source_remove(self._tick_timer)
         if getattr(self, "_startup_update_timer", 0):

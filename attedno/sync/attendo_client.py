@@ -7,6 +7,7 @@ import re
 import time
 import urllib.error
 import urllib.request
+from datetime import datetime
 from typing import Any
 
 from ..constants import ATTENDO_PROFILE_URL, DEFAULT_PERIOD_TARGET_HOURS
@@ -34,6 +35,18 @@ _CAMPUS_OBJ_RE = re.compile(r'"campus"\s*:\s*\{[^}]*"name"\s*:\s*"([^"]+)"')
 _CAMPUS_DT_RE = re.compile(r"<dt>\s*Campus\s*</dt>\s*<dd>\s*([^<]+?)\s*</dd>", re.IGNORECASE)
 _LOGTIME_CLAIM_RE = re.compile(r'"logtimeToClaim"\s*:\s*(\d+(?:\.\d+)?)')
 _LEVEL_RE = re.compile(r'"level"\s*:\s*(\d+(?:\.\d+)?)')
+_TODAY_SESSION_RE = re.compile(r'"todaySession"\s*:\s*(\{[^{}]*\})')
+_INITIAL_NOW_RE = re.compile(r'"initialNow"\s*:\s*(\d{10,16})')
+
+
+def _parse_iso_timestamp(raw: str) -> float:
+    text = (raw or "").strip()
+    if not text:
+        return 0.0
+    try:
+        return datetime.fromisoformat(text.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return 0.0
 
 
 def _decode_rsc_payload(html: str) -> str:
@@ -99,6 +112,20 @@ def _extract_json_objects_containing(text: str, marker: str) -> list[dict[str, A
     return objs
 
 
+def _extract_daily_entries(period_obj: dict[str, Any]) -> list[AttendoDayEntry]:
+    entries: list[AttendoDayEntry] = []
+    for item in period_obj.get("daily") or []:
+        if not isinstance(item, dict):
+            continue
+        date_iso = str(item.get("date") or item.get("day") or "")[:10]
+        if not date_iso:
+            continue
+        hrs = float(item.get("hours", item.get("total", 0.0)) or 0.0)
+        counted = bool(item.get("counted", True))
+        entries.append(AttendoDayEntry(date_iso=date_iso, hours=hrs, counted=counted))
+    return entries
+
+
 def parse_attendo_profile_html(html: str, synced_at_ts: float | None = None) -> AttendoPeriodSnapshot:
     """Extract login, current 7-day period, daily entries, and target from Attendo profile HTML."""
     now_ts = time.time() if synced_at_ts is None else synced_at_ts
@@ -126,6 +153,27 @@ def parse_attendo_profile_html(html: str, synced_at_ts: float | None = None) -> 
 
     today_hrs_match = _TODAY_HRS_RE.search(stream)
     today_hours = float(today_hrs_match.group(1)) if today_hrs_match else 0.0
+
+    today_additional_hours = 0.0
+    today_session_active = False
+    today_session_host = ""
+    today_observed_at_ts = 0.0
+    sess_m = _TODAY_SESSION_RE.search(stream)
+    if sess_m:
+        try:
+            sess_obj = json.loads(sess_m.group(1))
+            if isinstance(sess_obj, dict):
+                today_session_active = str(sess_obj.get("status", "")).lower() == "active"
+                today_additional_hours = max(0.0, float(sess_obj.get("additionalHours", 0.0) or 0.0))
+                today_session_host = str(sess_obj.get("host", "") or "").strip()
+                today_observed_at_ts = _parse_iso_timestamp(str(sess_obj.get("observedAt", "")))
+        except (ValueError, TypeError):
+            pass
+    if today_observed_at_ts <= 0.0:
+        init_m = _INITIAL_NOW_RE.search(stream)
+        if init_m:
+            raw_now = float(init_m.group(1))
+            today_observed_at_ts = raw_now / 1000.0 if raw_now > 1e12 else raw_now
 
     target_match = _TARGET_RE.search(html) or _TARGET_RE.search(stream) or _LOGTIME_CLAIM_RE.search(stream)
     campus_dict = student_obj.get("campus") if isinstance(student_obj.get("campus"), dict) else {}
@@ -183,19 +231,18 @@ def parse_attendo_profile_html(html: str, synced_at_ts: float | None = None) -> 
     period_total = 0.0
     daily_entries: list[AttendoDayEntry] = []
 
+    all_daily_map: dict[str, AttendoDayEntry] = {}
+    for obj in sorted(candidates, key=lambda o: str(o.get("weekStart", ""))[:10]):
+        for entry in _extract_daily_entries(obj):
+            all_daily_map[entry.date_iso] = entry
+
     if chosen:
         week_start = str(chosen.get("weekStart", ""))[:10]
         week_end = str(chosen.get("weekEnd", ""))[:10]
         period_total = float(chosen.get("total", 0.0) or 0.0)
-        for item in chosen.get("daily") or []:
-            if not isinstance(item, dict):
-                continue
-            date_iso = str(item.get("date") or item.get("day") or "")[:10]
-            if not date_iso:
-                continue
-            hrs = float(item.get("hours", item.get("total", 0.0)) or 0.0)
-            counted = bool(item.get("counted", True))
-            daily_entries.append(AttendoDayEntry(date_iso=date_iso, hours=hrs, counted=counted))
+        daily_entries = _extract_daily_entries(chosen)
+
+    all_daily_entries = tuple(all_daily_map[k] for k in sorted(all_daily_map))
 
     if not login and not week_start:
         raise ValueError("Unable to locate Attendo profile payload in HTML")
@@ -215,6 +262,11 @@ def parse_attendo_profile_html(html: str, synced_at_ts: float | None = None) -> 
         cohort=cohort,
         level=level,
         avatar_url=avatar_url,
+        today_additional_hours=today_additional_hours,
+        today_session_active=today_session_active,
+        today_session_host=today_session_host,
+        today_observed_at_ts=today_observed_at_ts,
+        all_daily=all_daily_entries,
     )
 
 

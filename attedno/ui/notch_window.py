@@ -1693,12 +1693,20 @@ class NotchWindow(Gtk.Window):
             self._e_credit_line.set_markup("<span foreground='#F5B041'>● Paused</span>")
         elif state.is_off_day:
             self._e_credit_line.set_text("Off Day")
-        elif state.next_hour_credit_sec > 0:
-            self._e_credit_line.set_text(
-                f"{state.attendo_recorded_today_hours}h · +1h in {format_hm_compact(state.next_hour_credit_sec)}"
-            )
+        elif state.attendo_linked and (state.attendo_recorded_today_sec > 0 or state.attendo_additional_today_sec > 0):
+            rec_txt = format_hm_compact(state.attendo_recorded_today_sec)
+            if state.attendo_additional_today_sec > 0:
+                self._e_credit_line.set_text(
+                    f"Recorded {rec_txt} · +{format_hm_compact(state.attendo_additional_today_sec)} live"
+                )
+            else:
+                self._e_credit_line.set_text(f"Recorded {rec_txt}")
+        elif state.today_locked_sec > 0:
+            self._e_credit_line.set_text(f"Locked {format_hm_compact(state.today_locked_sec)}")
+        elif state.current_session_net_sec > 0:
+            self._e_credit_line.set_text(f"Session {format_hm_compact(state.current_session_net_sec)}")
         else:
-            self._e_credit_line.set_text(f"{state.attendo_recorded_today_hours}h credited")
+            self._e_credit_line.set_text("Ready")
         self._sync_period_chip()
 
         off_ctx = self._e_off_btn.get_style_context()

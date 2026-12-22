@@ -90,22 +90,21 @@ def compute_session_net_seconds(session: SessionRecord, now_ts: float) -> int:
 
 
 def attendo_required_seconds(target_seconds: int) -> int:
-    """Seconds needed to reach target_seconds under Attendo's 35-min rounding rule."""
+    """Exact seconds required to hit target_seconds (Attendo tracks exact decimal hours)."""
     if target_seconds <= 0:
         return 0
-    return max(0, target_seconds - ATTENDO_ROUNDING_OFFSET_SEC)
+    return max(0, int(target_seconds) - ATTENDO_ROUNDING_OFFSET_SEC)
 
 
 def attendo_remaining_seconds(logged_seconds: int, target_seconds: int) -> tuple[int, int, bool]:
-    """Return (required_seconds, remaining_seconds, reached) with 35-min rounding."""
+    """Return (required_seconds, remaining_seconds, reached)."""
     required = attendo_required_seconds(target_seconds)
-    remaining = max(0, required - max(0, logged_seconds))
-    minutes_left = math.ceil(remaining / 60) if remaining > 0 else 0
-    return required, remaining, minutes_left == 0
+    remaining = max(0, required - max(0, int(logged_seconds)))
+    return required, remaining, remaining == 0
 
 
 def attendo_recorded_hours(logged_seconds: int) -> int:
-    """Expected integer hours credited by Attendo for a single day's logged seconds."""
+    """Completed full hours logged today."""
     if logged_seconds <= 0:
         return 0
     return max(0, (int(logged_seconds) + ATTENDO_ROUNDING_OFFSET_SEC) // 3600)
@@ -225,50 +224,71 @@ def build_dashboard_state(
     attendo_same_day = bool(
         attendo and (attendo.synced_at_ts <= 0 or casablanca_today_iso(attendo.synced_at_ts) == today_iso)
     )
-    attendo_today_recorded_sec = int(round((attendo.today_hours if (attendo and attendo_same_day) else 0.0) * 3600))
     attendo_period_active = _is_attendo_period_active(attendo, today_d)
+    attendo_daily_entries = (
+        {entry.date_iso: entry for entry in attendo.daily}
+        if (attendo and attendo_period_active)
+        else {}
+    )
+    attendo_all_entries = (
+        {entry.date_iso: entry for entry in (attendo.all_daily or attendo.daily)}
+        if attendo
+        else {}
+    )
+
+    att_recorded_today_sec = (
+        int(round(max(0.0, attendo.today_hours) * 3600))
+        if (attendo and attendo_same_day)
+        else 0
+    )
+    att_additional_today_sec = (
+        int(round(max(0.0, attendo.today_additional_hours) * 3600))
+        if (attendo and attendo_same_day)
+        else 0
+    )
+    today_daily_hrs = (
+        attendo_daily_entries[today_iso].hours
+        if (today_iso in attendo_daily_entries and attendo_same_day)
+        else 0.0
+    )
+    att_base_today_sec = max(
+        att_recorded_today_sec + att_additional_today_sec,
+        int(round(max(0.0, today_daily_hrs) * 3600)),
+    )
+
+    att_anchor_ts = 0.0
+    if attendo and attendo_same_day:
+        raw_anchor = attendo.today_observed_at_ts if attendo.today_observed_at_ts > 0 else attendo.synced_at_ts
+        if raw_anchor > 0:
+            att_anchor_ts = min(now_ts, raw_anchor)
+
+    unlocked_since_attendo = 0
+    if att_anchor_ts > 0 and now_ts > att_anchor_ts:
+        _, _, unlocked_since_attendo = compute_window_totals(sessions, att_anchor_ts, now_ts, now_ts)
+
     use_attendo_only = config.data_source == "attendo" and attendo is not None and attendo_period_active
 
     if use_attendo_only:
-        assert attendo is not None
-        if attendo.today_estimation and attendo_same_day:
-            from .time_utils import parse_hms_duration
-
-            est_sec = parse_hms_duration(attendo.today_estimation)
-            elapsed_since_sync = (
-                max(0, int(now_ts - attendo.synced_at_ts))
-                if (live_session and not is_locked)
-                else 0
-            )
-            fused_gross = est_sec + min(elapsed_since_sync, 1800)
-            fused_net = max(attendo_today_recorded_sec, max(0, fused_gross - local_locked))
-        elif attendo_same_day:
-            fused_net = attendo_today_recorded_sec
+        if attendo_same_day:
+            # Attendo todayHours + additionalHours already exclude all lock time up to att_anchor_ts.
+            # Only add genuinely unlocked local seconds observed strictly after att_anchor_ts.
+            fused_net = att_base_today_sec + min(unlocked_since_attendo, 3600)
             fused_gross = fused_net + local_locked
         else:
-            fused_gross = local_gross
             fused_net = local_net
+            fused_gross = local_gross
     else:
-        # Fused Today Gross & Net (Section 3.3 of ARCHITECTURE.md)
-        # Pause live interpolation whenever the seat is locked (locked time never counts).
-        fused_gross = local_gross
+        att_live_sec = (att_base_today_sec + min(unlocked_since_attendo, 3600)) if attendo_same_day else 0
         if intra_today_sec is not None:
-            elapsed_since_sync = (
-                max(0, int(now_ts - intra.synced_at_ts))
-                if (live_session and not is_locked)
-                else 0
-            )
-            intra_live_est = intra_today_sec + min(elapsed_since_sync, 300)
-            fused_gross = max(local_gross, intra_live_est)
-        elif attendo and attendo.today_estimation and attendo_same_day:
-            from .time_utils import parse_hms_duration
-
-            est_sec = parse_hms_duration(attendo.today_estimation)
-            fused_gross = max(local_gross, est_sec)
-
-        fused_net = max(0, fused_gross - local_locked)
-        if intra_today_sec is None:
-            fused_net = max(fused_net, attendo_today_recorded_sec)
+            intra_anchor = min(now_ts, intra.synced_at_ts) if intra.synced_at_ts > 0 else 0.0
+            unlocked_since_intra = 0
+            if intra_anchor > 0 and now_ts > intra_anchor:
+                _, _, unlocked_since_intra = compute_window_totals(sessions, intra_anchor, now_ts, now_ts)
+            intra_net_est = max(0, intra_today_sec - local_locked) + min(unlocked_since_intra, 3600)
+            fused_net = max(local_net, att_live_sec, intra_net_est)
+        else:
+            fused_net = max(local_net, att_live_sec)
+        fused_gross = fused_net + local_locked
 
     # Period Bounds & Prior Days Fusion
     period_start_iso, period_end_iso = infer_period_bounds(
@@ -276,14 +296,7 @@ def build_dashboard_state(
     )
     period_dates = date_range_inclusive(period_start_iso, period_end_iso)
 
-    attendo_daily_map: dict[str, float] = {}
-    if attendo and attendo_period_active:
-        for entry in attendo.daily:
-            attendo_daily_map[entry.date_iso] = entry.hours
-
-    attendo_today_recorded = attendo.today_hours if (attendo and attendo_period_active and attendo_same_day) else 0.0
-    if not attendo_period_active:
-        fused_net = max(0, fused_gross - local_locked)
+    attendo_today_recorded = att_base_today_sec / 3600.0 if (attendo_period_active and attendo_same_day) else 0.0
 
     prior_hours = 0.0
     day_nodes: list[DayNodeState] = []
@@ -291,19 +304,28 @@ def build_dashboard_state(
         d_iso = d.isoformat()
         off = is_day_off(d, config)
         if d < today_d:
+            att_entry = attendo_daily_entries.get(d_iso)
             if use_attendo_only:
-                hrs = attendo_daily_map.get(d_iso, 0.0)
-            elif d_iso in attendo_daily_map:
-                hrs = attendo_daily_map[d_iso]
+                hrs = att_entry.hours if att_entry else 0.0
+                counted_entry = att_entry.counted if att_entry else True
+            elif att_entry is not None:
+                hrs = att_entry.hours
+                counted_entry = att_entry.counted
             else:
                 d_s, d_e = day_bounds_ts(d)
                 _, _, d_net = compute_window_totals(sessions, d_s, d_e, now_ts)
                 hrs = d_net / 3600.0
+                counted_entry = True
             prior_hours += hrs
-            node_status = "off_day" if (off and hrs == 0) else ("completed" if hrs > 0 else "missed")
+            if off or not counted_entry:
+                node_status = "off_day"
+            elif hrs > 0:
+                node_status = "completed"
+            else:
+                node_status = "missed"
             day_nodes.append(DayNodeState(index=idx, date_iso=d_iso, hours=hrs, status=node_status))
         elif d == today_d:
-            today_hrs_credit = max(fused_net / 3600.0, attendo_today_recorded)
+            today_hrs_credit = fused_net / 3600.0
             node_status = "off_day" if off else "active"
             day_nodes.append(
                 DayNodeState(index=idx, date_iso=d_iso, hours=today_hrs_credit, status=node_status)
@@ -320,12 +342,20 @@ def build_dashboard_state(
     period_progress = (period_net_hours / period_target_hours) if period_target_hours > 0 else 1.0
     period_remaining_hours = max(0.0, period_target_hours - period_net_hours)
 
-    # Dynamic Daily Target & ETA Pacing (Section 3.4 of ARCHITECTURE.md)
+    # Dynamic Daily Target & ETA Pacing (exact Attendo decimal math)
+    is_remote_attendo_active = bool(
+        attendo
+        and attendo_same_day
+        and attendo.today_session_active
+        and (att_anchor_ts <= 0 or (now_ts - att_anchor_ts) <= 900)
+    )
+    active_work_live = (live_session is not None) or is_remote_attendo_active
+
     today_explicitly_skipped = today_iso in config.skipped_dates
     today_off_raw = is_day_off(today_d, config)
     # If today is a passive weekend off-day (not explicitly skipped) and the user is actively logged in,
     # treat today as an active working day so pacing and ETA stay useful.
-    working_on_weekend = today_off_raw and (not today_explicitly_skipped) and (live_session is not None)
+    working_on_weekend = today_off_raw and (not today_explicitly_skipped) and active_work_live
     today_off = False if working_on_weekend else today_off_raw
 
     active_days_left = sum(
@@ -372,16 +402,16 @@ def build_dashboard_state(
         status = "locked"
     elif daily_reached and (daily_target_sec > 0 or (period_target_hours > 0 and period_net_hours >= period_target_hours)):
         status = "done"
-    elif live_session is not None:
+    elif active_work_live:
         status = "active"
     else:
         status = "offline"
 
     eta_clock: str | None = None
-    if live_session is not None and not is_locked and not daily_reached and daily_remaining_sec > 0 and not today_off:
+    if active_work_live and not is_locked and not daily_reached and daily_remaining_sec > 0 and not today_off:
         eta_clock = format_eta_clock(now_ts + daily_remaining_sec)
 
-    # Week & Month aggregates (combine prior days from Intra/Attendo with today's fused_net)
+    # Week & Month aggregates (prefer Attendo net daily history over gross Intra)
     week_start_d = today_d - timedelta(days=today_d.weekday())
     week_start_ts, _ = day_bounds_ts(week_start_d)
     _, _, local_week_net = compute_window_totals(sessions, week_start_ts, now_ts, now_ts)
@@ -395,10 +425,13 @@ def build_dashboard_state(
         cur = win_start_d
         while cur < today_d:
             iso = cur.isoformat()
-            if intra and iso in intra.daily_seconds:
-                total += max(0, int(intra.daily_seconds[iso]))
-            elif iso in attendo_daily_map:
-                total += max(0, int(round(attendo_daily_map[iso] * 3600)))
+            att_hist = attendo_all_entries.get(iso)
+            if att_hist is not None:
+                total += max(0, int(round(att_hist.hours * 3600)))
+            elif intra and iso in intra.daily_seconds and not use_attendo_only:
+                d_s, d_e = day_bounds_ts(cur)
+                _, d_locked, _ = compute_window_totals(sessions, d_s, d_e, now_ts)
+                total += max(0, int(intra.daily_seconds[iso]) - d_locked)
             else:
                 d_s, d_e = day_bounds_ts(cur)
                 _, _, d_net = compute_window_totals(sessions, d_s, d_e, now_ts)
@@ -416,6 +449,8 @@ def build_dashboard_state(
         active_location = intra.location
     elif live_session is not None and live_session.host:
         active_location = live_session.host.split(".")[0]
+    elif attendo and attendo_same_day and attendo.today_session_host:
+        active_location = attendo.today_session_host.split(".")[0]
 
     return DashboardState(
         now_ts=now_ts,
@@ -467,4 +502,6 @@ def build_dashboard_state(
         sync_error=sync_error,
         update_version=update_version,
         idle_seconds=idle_seconds,
+        attendo_recorded_today_sec=att_recorded_today_sec,
+        attendo_additional_today_sec=att_additional_today_sec,
     )

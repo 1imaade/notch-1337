@@ -66,6 +66,9 @@ class SessionLedger:
     def __init__(self, path: Path | None = None, max_sessions: int = 180) -> None:
         self.path = path or default_ledger_path()
         self.max_sessions = max_sessions
+        self._cached_records: list[SessionRecord] | None = None
+        self._last_flush_ts: float = 0.0
+        self._last_flush_sig: tuple | None = None
 
     def _lock_file_path(self) -> Path:
         return self.path.with_suffix(".lock")
@@ -138,6 +141,67 @@ class SessionLedger:
                 pass
             raise
 
+    def _update_in_memory(
+        self,
+        records: list[SessionRecord],
+        *,
+        host: str,
+        session_id: str,
+        username: str,
+        uid: int,
+        start_ts: float,
+        now_ts: float,
+        is_locked: bool,
+        incoming_locks: tuple[LockInterval, ...],
+    ) -> list[SessionRecord]:
+        target_idx: int | None = None
+        for i, rec in enumerate(records):
+            if (
+                rec.host == host
+                and rec.session_id == session_id
+                and abs(rec.start_ts - start_ts) <= 5.0
+            ):
+                target_idx = i
+                break
+
+        existing_locks = records[target_idx].locks if target_idx is not None else ()
+        merged_locks = _clip_and_merge_locks(existing_locks, incoming_locks, start_ts, now_ts)
+
+        if not is_locked and merged_locks and merged_locks[-1].end_ts is None:
+            closed_last = LockInterval(merged_locks[-1].start_ts, now_ts)
+            merged_locks = (*merged_locks[:-1], closed_last)
+        elif is_locked and (not merged_locks or merged_locks[-1].end_ts is not None):
+            merged_locks = (*merged_locks, LockInterval(now_ts, None))
+
+        updated = SessionRecord(
+            host=host,
+            session_id=session_id,
+            username=username,
+            uid=uid,
+            start_ts=start_ts,
+            last_seen_ts=max(now_ts, start_ts),
+            is_live=True,
+            is_locked=is_locked,
+            locks=merged_locks,
+        )
+        if target_idx is not None:
+            records[target_idx] = updated
+        else:
+            records.append(updated)
+        return records
+
+    def flush(self) -> None:
+        if self._cached_records is None:
+            return
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        lock_path = self._lock_file_path()
+        with open(lock_path, "a+", encoding="utf-8") as lock_fh:
+            fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
+            try:
+                self.save(self._cached_records)
+            finally:
+                fcntl.flock(lock_fh.fileno(), fcntl.LOCK_UN)
+
     def upsert_live_session(
         self,
         *,
@@ -149,51 +213,51 @@ class SessionLedger:
         now_ts: float,
         is_locked: bool,
         incoming_locks: tuple[LockInterval, ...],
+        flush_interval_sec: float = 0.0,
     ) -> list[SessionRecord]:
-        """Update or insert the active session under an advisory fcntl lock."""
+        """Update or insert the active session, batching disk writes when flush_interval_sec > 0."""
+        if (
+            flush_interval_sec > 0.0
+            and self._cached_records is not None
+            and (now_ts - self._last_flush_ts) < flush_interval_sec
+        ):
+            updated_mem = self._update_in_memory(
+                list(self._cached_records),
+                host=host,
+                session_id=session_id,
+                username=username,
+                uid=uid,
+                start_ts=start_ts,
+                now_ts=now_ts,
+                is_locked=is_locked,
+                incoming_locks=incoming_locks,
+            )
+            sig = (host, session_id, round(start_ts, 1), is_locked, len(incoming_locks))
+            if sig == self._last_flush_sig:
+                self._cached_records = updated_mem
+                return updated_mem
+
         self.path.parent.mkdir(parents=True, exist_ok=True)
         lock_path = self._lock_file_path()
         with open(lock_path, "a+", encoding="utf-8") as lock_fh:
             fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
             try:
                 records = self.load()
-                target_idx: int | None = None
-                for i, rec in enumerate(records):
-                    if (
-                        rec.host == host
-                        and rec.session_id == session_id
-                        and abs(rec.start_ts - start_ts) <= 5.0
-                    ):
-                        target_idx = i
-                        break
-
-                existing_locks = records[target_idx].locks if target_idx is not None else ()
-                merged_locks = _clip_and_merge_locks(existing_locks, incoming_locks, start_ts, now_ts)
-
-                # Close any lingering open lock if seat says unlocked
-                if not is_locked and merged_locks and merged_locks[-1].end_ts is None:
-                    closed_last = LockInterval(merged_locks[-1].start_ts, now_ts)
-                    merged_locks = (*merged_locks[:-1], closed_last)
-                elif is_locked and (not merged_locks or merged_locks[-1].end_ts is not None):
-                    merged_locks = (*merged_locks, LockInterval(now_ts, None))
-
-                updated = SessionRecord(
+                records = self._update_in_memory(
+                    records,
                     host=host,
                     session_id=session_id,
                     username=username,
                     uid=uid,
                     start_ts=start_ts,
-                    last_seen_ts=max(now_ts, start_ts),
-                    is_live=True,
+                    now_ts=now_ts,
                     is_locked=is_locked,
-                    locks=merged_locks,
+                    incoming_locks=incoming_locks,
                 )
-                if target_idx is not None:
-                    records[target_idx] = updated
-                else:
-                    records.append(updated)
-
                 self.save(records)
+                self._cached_records = records
+                self._last_flush_ts = now_ts
+                self._last_flush_sig = (host, session_id, round(start_ts, 1), is_locked, len(incoming_locks))
                 return records
             finally:
                 fcntl.flock(lock_fh.fileno(), fcntl.LOCK_UN)

@@ -11,7 +11,7 @@ APP_DISPLAY_NAME = "notch | 1337"
 GITHUB_REPO = "1imaade/notch-1337"
 
 CASABLANCA_TZ_NAME = "Africa/Casablanca"
-ATTENDO_ROUNDING_OFFSET_SEC = 1500  # 25 min offset -> 35 min past hour credits +1h
+ATTENDO_ROUNDING_OFFSET_SEC = 0  # Attendo records exact decimal hours (no 35-min rounding shortcut)
 DEFAULT_PERIOD_TARGET_HOURS = 30.0
 DEFAULT_DAILY_TARGET_MINUTES = 260  # 4h 20m fallback manual target
 DEFAULT_SYNC_INTERVAL_SEC = 120

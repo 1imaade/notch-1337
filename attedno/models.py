@@ -61,7 +61,7 @@ class AttendoPeriodSnapshot:
     period_total_hours: float
     target_hours: float
     today_hours: float
-    today_estimation: str | None = None  # "HH:MM" if present
+    today_estimation: str | None = None  # Deprecated hidden field on Attendo; kept for compat only
     daily: tuple[AttendoDayEntry, ...] = ()
     synced_at_ts: float = 0.0
     display_name: str = ""
@@ -70,6 +70,11 @@ class AttendoPeriodSnapshot:
     level: float | None = None
     avatar_url: str = ""
     avatar_path: str = ""
+    today_additional_hours: float = 0.0
+    today_session_active: bool = False
+    today_session_host: str = ""
+    today_observed_at_ts: float = 0.0
+    all_daily: tuple[AttendoDayEntry, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -194,3 +199,5 @@ class DashboardState:
     sync_error: str | None = None
     update_version: str | None = None
     idle_seconds: float = 0.0
+    attendo_recorded_today_sec: int = 0
+    attendo_additional_today_sec: int = 0

@@ -122,6 +122,11 @@ class CampusSimulator:
             today_estimation="03:22",
             daily=tuple(daily_entries),
             synced_at_ts=now_ts,
+            today_additional_hours=22 / 60.0,
+            today_session_active=True,
+            today_session_host="e2r4p8",
+            today_observed_at_ts=now_ts,
+            all_daily=tuple(daily_entries),
         )
         intra = IntraSnapshot(
             login=self.username,

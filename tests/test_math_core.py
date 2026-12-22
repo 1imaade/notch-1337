@@ -29,20 +29,20 @@ def ts(year: int, month: int, day: int, hour: int, minute: int = 0, second: int 
     return datetime(year, month, day, hour, minute, second, tzinfo=TZ).timestamp()
 
 
-def test_attendo_35_minute_rounding_rule():
-    # Target 4h (14400s): required = 14400 - 1500 = 12900s (3h 35m)
-    assert attendo_required_seconds(4 * 3600) == 3 * 3600 + 35 * 60
-    req, rem, reached = attendo_remaining_seconds(3 * 3600 + 34 * 60, 4 * 3600)
-    assert req == 12900
+def test_attendo_exact_decimal_target_rule():
+    # Exact decimal hours (no 25-min rounding shortcut)
+    assert attendo_required_seconds(4 * 3600) == 4 * 3600
+    req, rem, reached = attendo_remaining_seconds(3 * 3600 + 59 * 60, 4 * 3600)
+    assert req == 14400
     assert rem == 60
     assert not reached
 
-    _, rem2, reached2 = attendo_remaining_seconds(3 * 3600 + 35 * 60, 4 * 3600)
+    _, rem2, reached2 = attendo_remaining_seconds(4 * 3600, 4 * 3600)
     assert rem2 == 0
     assert reached2
 
-    assert attendo_recorded_hours(3 * 3600 + 34 * 60 + 59) == 3
-    assert attendo_recorded_hours(3 * 3600 + 35 * 60) == 4
+    assert attendo_recorded_hours(3 * 3600 + 59 * 60 + 59) == 3
+    assert attendo_recorded_hours(4 * 3600) == 4
 
 
 def test_interval_merging_prevents_double_counting():
@@ -123,11 +123,11 @@ def test_dashboard_fusion_auto_pacing_and_eta():
     assert state.today_gross_sec == 4 * 3600 + 60
     assert state.today_locked_sec == 1800
     assert state.today_net_sec == 12660
-    # Daily target = 6h = 21600s -> required with 35m rule = 20100s -> remaining = 7440s (2h04m)
+    # Daily target = 6h = 21600s (exact) -> remaining = 21600 - 12660 = 8940s (2h29m)
     assert state.daily_target_sec == 6 * 3600
-    assert state.daily_required_sec == 20100
-    assert state.daily_remaining_sec == 7440
-    assert state.eta_clock == format_eta_clock(now + 7440)
+    assert state.daily_required_sec == 21600
+    assert state.daily_remaining_sec == 8940
+    assert state.eta_clock == format_eta_clock(now + 8940)
     assert state.status == "active"
     assert len(state.day_nodes) == 7
     assert state.day_nodes[0].status == "active"
@@ -181,8 +181,8 @@ def test_locked_session_pauses_intra_interpolation_and_tracks_next_hour():
     # Intra did NOT interpolate +120s while locked, and locked 15m is excluded -> 3h07m
     assert state.today_net_sec == 3 * 3600 + 7 * 60
     assert state.attendo_recorded_today_hours == 3
-    # 03:35:00 needed for 4h -> 28m left from 03:07:00
-    assert state.next_hour_credit_sec == 28 * 60
+    # 04:00:00 needed for 4h -> 53m left from 03:07:00
+    assert state.next_hour_credit_sec == 53 * 60
 
 
 def test_expired_attendo_period_falls_back_to_current_week():
@@ -220,8 +220,9 @@ def test_expired_attendo_period_falls_back_to_current_week():
     assert any(d.date_iso == "2026-12-15" and d.status == "active" for d in state.day_nodes)
 
 
-def test_attendo_only_source_ignores_intra_and_local():
+def test_attendo_only_source_ignores_intra_and_never_double_subtracts_locks():
     now = ts(2026, 12, 15, 14, 0)
+    # Lock 13:30..13:45 happened BEFORE Attendo sync (13:59), plus a lock 13:59:30..14:00 AFTER sync!
     sess = SessionRecord(
         host="e2r4p8.1337.ma",
         session_id="1",
@@ -230,7 +231,11 @@ def test_attendo_only_source_ignores_intra_and_local():
         start_ts=now - 5 * 3600,
         last_seen_ts=now,
         is_live=True,
-        locks=(LockInterval(now - 1800, now - 900),),
+        is_locked=True,
+        locks=(
+            LockInterval(now - 1800, now - 900),
+            LockInterval(now - 30, None),
+        ),
     )
     attendo = AttendoPeriodSnapshot(
         login="aait-lac",
@@ -238,8 +243,12 @@ def test_attendo_only_source_ignores_intra_and_local():
         week_end="2026-12-20",
         period_total_hours=6.0,
         target_hours=30.0,
-        today_hours=2.0,
-        today_estimation="02:15",
+        today_hours=1.75,
+        today_additional_hours=0.25,
+        today_session_active=True,
+        today_session_host="e2r4p8",
+        today_observed_at_ts=now - 60,
+        today_estimation="04:55",  # Must be ignored in favor of todayHours + additionalHours
         daily=(
             AttendoDayEntry(date_iso="2026-12-14", hours=4.0),
             AttendoDayEntry(date_iso="2026-12-15", hours=2.0),
@@ -259,11 +268,13 @@ def test_attendo_only_source_ignores_intra_and_local():
         attendo=attendo,
         intra=intra,
     )
-    # Uses Attendo today_estimation (2h15m = 8100s) + 60s since sync - 15m locked (900s) = 2h01m (7260s),
-    # ignoring Intra 6h and local 5h gross, while honoring Attendo's 2.0h (7200s) recorded floor
-    assert state.today_net_sec == 2 * 3600 + 60
+    # Attendo base = 1.75h + 0.25h = 2h00m (7200s); NOT 4h55m todayHoursEstimation.
+    # Only the 30s unlocked between sync (now-60) and lock start (now-30) is added -> 2h00m30s (7230s),
+    # and the earlier 15m lock (now-1800..now-900) is NOT double-subtracted!
+    assert state.today_net_sec == 2 * 3600 + 30
+    assert state.today_locked_sec == 930
     assert state.day_nodes[0].hours == 4.0
-    assert round(state.period_net_hours, 2) == 6.02
+    assert round(state.period_net_hours, 2) == 6.01
 
 
 def test_open_attendo_period_under_7_counted_days_stays_active():
@@ -274,19 +285,25 @@ def test_open_attendo_period_under_7_counted_days_stays_active():
         week_end="2026-12-14",
         period_total_hours=9.86,
         target_hours=30.0,
-        today_hours=0.47,
-        today_estimation="01:18",
+        today_hours=0.80,
+        today_additional_hours=0.50,
+        today_session_active=True,
+        today_session_host="c2r9p3",
+        today_observed_at_ts=now - 30,
+        today_estimation="02:45",
         daily=(
             AttendoDayEntry(date_iso="2026-12-11", hours=3.47, counted=True),
             AttendoDayEntry(date_iso="2026-12-12", hours=1.78, counted=False),
             AttendoDayEntry(date_iso="2026-12-13", hours=4.61, counted=True),
             AttendoDayEntry(date_iso="2026-12-14", hours=0.0, counted=True),
         ),
-        synced_at_ts=now - 30,
-    )
-    intra = IntraSnapshot(
-        login="aait-lac",
-        daily_seconds={"2026-12-10": 36000, "2026-12-14": 0, "2026-12-15": 1600},
+        all_daily=(
+            AttendoDayEntry(date_iso="2026-12-09", hours=10.0, counted=True),
+            AttendoDayEntry(date_iso="2026-12-11", hours=3.47, counted=True),
+            AttendoDayEntry(date_iso="2026-12-12", hours=1.78, counted=False),
+            AttendoDayEntry(date_iso="2026-12-13", hours=4.61, counted=True),
+            AttendoDayEntry(date_iso="2026-12-14", hours=0.0, counted=True),
+        ),
         synced_at_ts=now - 30,
     )
     state = build_dashboard_state(
@@ -295,17 +312,25 @@ def test_open_attendo_period_under_7_counted_days_stays_active():
         sessions=[],
         config=AppConfig(),
         attendo=att,
-        intra=intra,
+        intra=None,
     )
     assert state.attendo_period_active is True
+    assert state.status == "active"  # Active via Attendo today_session_active on c2r9p3
+    assert state.location == "c2r9p3"
     assert state.period_start_iso == "2026-12-11"
     assert state.period_end_iso == "2026-12-18"
     assert state.active_workdays_left == 4
-    # Today uses Attendo today_estimation ("01:18" = 4680s), and prior_hours = 9.86h
+    # Dec 12 has counted=False -> marked off_day (not completed)
+    dec12 = next(d for d in state.day_nodes if d.date_iso == "2026-12-12")
+    assert dec12.status == "off_day"
+    assert dec12.hours == 1.78
+    # Today uses todayHours (0.80h) + todayAdditionalHours (0.50h) = 1.30h (4680s), and prior_hours = 9.86h
     assert state.today_net_sec == 4680
     assert round(state.period_net_hours, 2) == 11.16
-    # Daily target = (30.0 - 9.86) / 4 = 5.035h -> 18126s (5h 02m)
+    # Daily target = (30.0 - 9.86) / 4 = 5.035h -> 18126s (exact, no 25m shortcut)
     assert state.daily_target_sec == 18126
+    assert state.daily_required_sec == 18126
+    # Month includes prior period days from all_daily even when Intra is unlinked
     assert state.month_net_sec == 36000 + round(9.86 * 3600) + 4680
 
 

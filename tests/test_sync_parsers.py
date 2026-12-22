@@ -146,6 +146,13 @@ def test_parse_attendo_prefers_active_period_over_older_first_entry():
                     "daily": [{"date": "2026-12-14", "hours": 8.0, "counted": True}],
                 },
             ],
+            "todayHours": 0.14,
+            "todaySession": {
+                "status": "active",
+                "additionalHours": 0.10,
+                "host": "c2r9p3",
+                "observedAt": "2026-12-15T04:13:20.000Z",
+            },
         }
     )
     html = f"<script>self.__next_f.push([1, {json.dumps('1:' + payload)}])</script>"
@@ -153,6 +160,10 @@ def test_parse_attendo_prefers_active_period_over_older_first_entry():
     assert snap.week_start == "2026-12-14"
     assert snap.week_end == "2026-12-20"
     assert snap.period_total_hours == 8.0
+    assert snap.today_session_active is True
+    assert snap.today_additional_hours == 0.10
+    assert snap.today_session_host == "c2r9p3"
+    assert len(snap.all_daily) == 2
 
 
 def test_parse_intra_stats_json():
