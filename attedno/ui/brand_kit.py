@@ -1038,7 +1038,8 @@ class ElevatedWeekStrip(Gtk.DrawingArea):
 
         for i, d in enumerate(self._days):
             x = i * (tile_w + gap)
-            is_today = d.status == "active"
+            is_today = d.is_today or d.status == "active"
+            is_off_logged = d.status == "off_day" and d.hours >= 0.05
             is_hover = i == self._hover_idx
             ty = 2.0 if is_today else 6.0
             th = 56.0 if is_today else 44.0
@@ -1048,13 +1049,23 @@ class ElevatedWeekStrip(Gtk.DrawingArea):
                 cr.set_source_rgba(1.0, 1.0, 1.0, 0.16 if is_hover else 0.14)
                 cr.fill_preserve()
                 cr.set_line_width(1.0)
-                cr.set_source_rgba(1.0, 1.0, 1.0, 0.30 if is_hover else 0.22)
+                if d.status == "off_day":
+                    cr.set_source_rgba(*BRAND_PALETTE["amber"], 0.45 if is_hover else 0.34)
+                else:
+                    cr.set_source_rgba(1.0, 1.0, 1.0, 0.30 if is_hover else 0.22)
                 cr.stroke()
             elif d.status == "completed":
                 cr.set_source_rgba(1.0, 1.0, 1.0, 0.12 if is_hover else 0.08)
                 cr.fill_preserve()
                 cr.set_line_width(1.0)
                 cr.set_source_rgba(1.0, 1.0, 1.0, 0.20 if is_hover else 0.10)
+                cr.stroke()
+            elif is_off_logged:
+                # Merged Off-Day + Logged hours: counts toward 30h, skipped from 7/7
+                cr.set_source_rgba(1.0, 1.0, 1.0, 0.10 if is_hover else 0.06)
+                cr.fill_preserve()
+                cr.set_line_width(1.0)
+                cr.set_source_rgba(*BRAND_PALETTE["amber"], 0.34 if is_hover else 0.24)
                 cr.stroke()
             else:
                 cr.set_source_rgba(1.0, 1.0, 1.0, 0.09 if is_hover else 0.045)
@@ -1082,13 +1093,13 @@ class ElevatedWeekStrip(Gtk.DrawingArea):
             cr.show_text(wd_txt)
 
             if is_today:
-                cr_r, cr_g, cr_b = BRAND_PALETTE["coral"]
-                cr.set_source_rgba(cr_r, cr_g, cr_b, 1.0)
+                dot_rgb = BRAND_PALETTE["amber"] if d.status == "off_day" else BRAND_PALETTE["coral"]
+                cr.set_source_rgba(*dot_rgb, 1.0)
                 cr.arc(text_x + w_ext.width + 6.0, ty + 12.5, 3.2, 0, 2 * math.pi)
                 cr.fill()
 
             # Hours or Off below
-            if d.hours >= 0.1:
+            if d.hours >= 0.05:
                 val_txt = f"{d.hours:.1f}" if d.hours % 1 >= 0.05 else f"{int(d.hours)}h"
             elif d.status == "off_day":
                 val_txt = "Off"
@@ -1099,8 +1110,17 @@ class ElevatedWeekStrip(Gtk.DrawingArea):
             cr.set_font_size(13.5 if is_today else 11.0)
             v_ext = cr.text_extents(val_txt)
             cr.set_source_rgba(1, 1, 1, 0.98 if (is_today or d.hours > 0) else 0.48)
-            cr.move_to(x + tile_w / 2.0 - v_ext.width / 2.0 - v_ext.x_bearing, ty + (39.0 if is_today else 33.0))
+            y_val = ty + (35.0 if (is_today and d.status == "off_day" and d.hours >= 0.05) else (39.0 if is_today else (30.0 if is_off_logged else 33.0)))
+            cr.move_to(x + tile_w / 2.0 - v_ext.width / 2.0 - v_ext.x_bearing, y_val)
             cr.show_text(val_txt)
+
+            if d.status == "off_day" and (d.hours >= 0.05 or is_today):
+                cr.select_font_face("Cantarell", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
+                cr.set_font_size(8.0)
+                off_ext = cr.text_extents("OFF")
+                cr.set_source_rgba(*BRAND_PALETTE["amber"], 0.85)
+                cr.move_to(x + tile_w / 2.0 - off_ext.width / 2.0 - off_ext.x_bearing, ty + th - 4.5)
+                cr.show_text("OFF")
         return False
 
 

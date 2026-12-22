@@ -375,31 +375,15 @@ class OnboardingWindow(Gtk.Window):
         )
         self._daily_row = self._row("Manual Daily Target (minutes)", self._daily_spin)
         mode_card.pack_start(self._daily_row, False, False, 0)
-        box.pack_start(mode_card, False, False, 0)
-
-        days_card = self._card()
-        d_hdr = Gtk.Label(label="Which days are your weekly Off-Days? (Skipped in daily pacing)", xalign=0)
-        d_hdr.get_style_context().add_class("kit-row-title")
-        days_card.pack_start(d_hdr, False, False, 0)
-
-        days_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        self._day_btns: list[Gtk.Button] = []
-        for idx, name in enumerate(WEEKDAYS):
-            btn = Gtk.Button(label=name)
-            btn.get_style_context().add_class("onb-choice")
-            btn.connect("clicked", lambda _w, i=idx: self._toggle_weekday(i))
-            self._day_btns.append(btn)
-            days_row.pack_start(btn, True, True, 0)
-        days_card.pack_start(days_row, False, False, 0)
-
         note = Gtk.Label(
-            label="Note: When 1337 Attendo is linked, its active weekly goal overrides automatically.",
+            label="Note: When 1337 Attendo is linked, its 30h period syncs automatically across all days (you can set optional Off-Days anytime in Settings).",
             xalign=0,
         )
         note.set_line_wrap(True)
         note.get_style_context().add_class("kit-row-sub")
-        days_card.pack_start(note, False, False, 0)
-        box.pack_start(days_card, False, False, 0)
+        mode_card.pack_start(note, False, False, 0)
+        box.pack_start(mode_card, False, False, 0)
+        self._day_btns: list[Gtk.Button] = []
         return box
 
     def _pick_period_preset(self, hrs: float) -> None:
@@ -411,14 +395,6 @@ class OnboardingWindow(Gtk.Window):
     def _on_period_spin_changed(self, spin: Gtk.SpinButton) -> None:
         if not self._syncing:
             self._update(period_target_hours=float(spin.get_value()))
-
-    def _toggle_weekday(self, idx: int) -> None:
-        cur = set(self._config.off_weekdays)
-        if idx in cur:
-            cur.discard(idx)
-        else:
-            cur.add(idx)
-        self._update(off_weekdays=tuple(sorted(cur)))
 
     # ── Page 4: Lock Screen Reminder & Accounts ─────────────────────────────────
     def _build_safeguards_page(self) -> Gtk.Box:

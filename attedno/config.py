@@ -61,6 +61,8 @@ def load_config(path: Path | None = None) -> AppConfig:
     off_weekdays = tuple(
         sorted({int(d) for d in off_days_raw if isinstance(d, (int, float)) and 0 <= int(d) <= 6})
     ) if isinstance(off_days_raw, (list, tuple)) else defaults.off_weekdays
+    if len(off_weekdays) >= 7:
+        off_weekdays = off_weekdays[:6]
 
     skipped_raw = raw.get("skipped_dates", defaults.skipped_dates)
     skipped_dates = tuple(
@@ -92,7 +94,7 @@ def load_config(path: Path | None = None) -> AppConfig:
         autostart=bool(raw.get("autostart", defaults.autostart)),
         target_mode=target_mode,
         period_target_hours=max(1.0, float(raw.get("period_target_hours", defaults.period_target_hours))),
-        manual_daily_minutes=max(15, int(raw.get("manual_daily_minutes", defaults.manual_daily_minutes))),
+        manual_daily_minutes=max(15, min(1440, int(raw.get("manual_daily_minutes", defaults.manual_daily_minutes)))),
         period_start_weekday=max(0, min(6, int(raw.get("period_start_weekday", defaults.period_start_weekday)))),
         off_weekdays=off_weekdays,
         skipped_dates=skipped_dates,

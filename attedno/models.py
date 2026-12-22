@@ -75,6 +75,7 @@ class AttendoPeriodSnapshot:
     today_session_host: str = ""
     today_observed_at_ts: float = 0.0
     all_daily: tuple[AttendoDayEntry, ...] = ()
+    meal_badged_dates: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -101,6 +102,7 @@ class DayNodeState:
     date_iso: str
     hours: float
     status: Literal["completed", "active", "future", "off_day", "missed"]
+    is_today: bool = False
 
 
 @dataclass(frozen=True)
@@ -127,7 +129,7 @@ class AppConfig:
     period_target_hours: float = 30.0
     manual_daily_minutes: int = 260
     period_start_weekday: int = 0  # 0=Monday .. 6=Sunday fallback when Attendo unlinked
-    off_weekdays: tuple[int, ...] = (5, 6)  # Saturday, Sunday default off-days
+    off_weekdays: tuple[int, ...] = ()  # No days pre-selected off by default
     skipped_dates: tuple[str, ...] = ()
     browser_preference: BrowserChoice = "auto"
     login_override: str = ""
@@ -201,3 +203,6 @@ class DashboardState:
     idle_seconds: float = 0.0
     attendo_recorded_today_sec: int = 0
     attendo_additional_today_sec: int = 0
+    today_badged: bool | None = None
+    active_work_live: bool = False
+    overtime_hours: float = 0.0

@@ -319,7 +319,7 @@ def test_open_attendo_period_under_7_counted_days_stays_active():
     assert state.location == "c2r9p3"
     assert state.period_start_iso == "2026-12-11"
     assert state.period_end_iso == "2026-12-18"
-    assert state.active_workdays_left == 4
+    assert state.active_workdays_left == 4  # Dec 15..18 (1 past uncounted day Dec 12 shifted +1)
     # Dec 12 has counted=False -> marked off_day (not completed)
     dec12 = next(d for d in state.day_nodes if d.date_iso == "2026-12-12")
     assert dec12.status == "off_day"
@@ -327,7 +327,7 @@ def test_open_attendo_period_under_7_counted_days_stays_active():
     # Today uses todayHours (0.80h) + todayAdditionalHours (0.50h) = 1.30h (4680s), and prior_hours = 9.86h
     assert state.today_net_sec == 4680
     assert round(state.period_net_hours, 2) == 11.16
-    # Daily target = (30.0 - 9.86) / 4 = 5.035h -> 18126s (exact, no 25m shortcut)
+    # Daily target = (30.0 - 9.86) / 4 = 5.035h -> 18126s
     assert state.daily_target_sec == 18126
     assert state.daily_required_sec == 18126
     # Month includes prior period days from all_daily even when Intra is unlinked
@@ -391,3 +391,254 @@ def test_working_on_passive_weekend_off_day_shows_active_pacing():
     assert state.status == "active"
     assert state.daily_target_sec > 0
     assert state.eta_clock is not None
+
+
+def test_week_start_follows_student_attendo_period_start_and_recently_closed_period():
+    # Student A: Tuesday Dec 22, Attendo period started Sunday Dec 20 (not Monday)
+    now = ts(2026, 12, 22, 14, 0)
+    att_open = AttendoPeriodSnapshot(
+        login="aait-lac",
+        week_start="2026-12-20",
+        week_end="2026-12-21",
+        period_total_hours=4.19,
+        target_hours=30.0,
+        today_hours=1.0,
+        daily=(
+            AttendoDayEntry(date_iso="2026-12-20", hours=0.36, counted=False),
+            AttendoDayEntry(date_iso="2026-12-21", hours=3.83, counted=True),
+        ),
+        synced_at_ts=now - 10,
+    )
+    st_open = build_dashboard_state(now_ts=now, username="aait-lac", sessions=[], config=AppConfig(), attendo=att_open)
+    assert st_open.period_start_iso == "2026-12-20"
+    assert len(st_open.day_nodes) == 7
+    # Unbadged Sunday Dec 20 (counted=False) is skipped as the week strip start -> starts Monday Dec 21..27
+    assert [d.date_iso for d in st_open.day_nodes] == [f"2026-12-{d:02d}" for d in range(21, 28)]
+    # Sunday's logged 0.36h is STILL counted in period_net_hours and week_net_sec!
+    assert round(st_open.period_net_hours, 2) == 5.19
+    assert st_open.week_net_sec == round((0.36 + 3.83 + 1.0) * 3600)
+
+    # Student B: Previous 7/7 period ended yesterday (Monday Dec 21) -> new period starts Dec 22, not Monday Dec 21
+    att_closed = AttendoPeriodSnapshot(
+        login="other-student",
+        week_start="2026-12-13",
+        week_end="2026-12-21",
+        period_total_hours=31.0,
+        target_hours=30.0,
+        today_hours=0.5,
+        daily=tuple(
+            AttendoDayEntry(date_iso=f"2026-12-{d:02d}", hours=4.5, counted=True)
+            for d in range(15, 22)
+        ),
+        synced_at_ts=now - 10,
+    )
+    st_closed = build_dashboard_state(now_ts=now, username="other-student", sessions=[], config=AppConfig(), attendo=att_closed)
+    assert st_closed.attendo_period_active is False
+    assert st_closed.period_start_iso == "2026-12-22"
+
+
+def test_daily_pace_stays_steady_before_goal_and_lowers_on_overtime_and_weekend_work():
+    # Tuesday Dec 22 with 4.19h prior, Sat/Sun off -> 4 workdays left (Tue..Fri) -> auto goal = (30-4.19)/4 = 6h27m09s (23229s)
+    now = ts(2026, 12, 22, 13, 30)
+    att = AttendoPeriodSnapshot(
+        login="aait-lac",
+        week_start="2026-12-20",
+        week_end="2026-12-21",
+        period_total_hours=4.19,
+        target_hours=30.0,
+        today_hours=4.45,  # 16020s — NOT done yet when finishing 30h in 5 workdays (Sat/Sun off)!
+        today_session_active=True,
+        daily=(
+            AttendoDayEntry(date_iso="2026-12-20", hours=0.36, counted=False),
+            AttendoDayEntry(date_iso="2026-12-21", hours=3.83, counted=True),
+        ),
+        meal_badged_dates=("2026-12-21", "2026-12-22"),
+        synced_at_ts=now - 5,
+    )
+    st_mid = build_dashboard_state(now_ts=now, username="aait-lac", sessions=[], config=AppConfig(off_weekdays=(5, 6)), attendo=att)
+    assert st_mid.active_workdays_left == 4  # Tue..Fri (Sat/Sun off -> finish 30h in 5 days!)
+    assert st_mid.daily_reached is False
+    assert st_mid.status == "active"
+    assert st_mid.daily_target_sec == 23229
+    # Before daily goal is reached, daily_pace_sec matches today's steady goal
+    assert st_mid.daily_pace_sec == 23229
+
+    # If user does NOT take Sat/Sun off (all 7 days working), same data spreads across 6 days -> 4h18m06s (15486s)
+    st_all7 = build_dashboard_state(now_ts=now, username="aait-lac", sessions=[], config=AppConfig(off_weekdays=()), attendo=att)
+    assert st_all7.active_workdays_left == 6
+    assert st_all7.daily_target_sec == 15486
+
+    # After working 8.0h today with Sat/Sun off, remaining 3 workdays (Wed..Fri) drop to (30 - 12.19)/3
+    att_over = AttendoPeriodSnapshot(
+        login="aait-lac",
+        week_start="2026-12-20",
+        week_end="2026-12-21",
+        period_total_hours=4.19,
+        target_hours=30.0,
+        today_hours=8.0,
+        today_session_active=True,
+        daily=att.daily,
+        meal_badged_dates=att.meal_badged_dates,
+        synced_at_ts=now - 5,
+    )
+    st_over = build_dashboard_state(now_ts=now, username="aait-lac", sessions=[], config=AppConfig(off_weekdays=(5, 6)), attendo=att_over)
+    assert st_over.daily_reached is True
+    assert st_over.status == "done"
+    assert st_over.daily_pace_sec == int(round((30.0 - 12.19) * 3600)) // 3
+
+    # Working on Saturday (Dec 26) inside Dec 21..27 counts Saturday as active workday (Sat only left = 1 day)
+    sat_now = ts(2026, 12, 26, 12, 0)
+    att_sat = AttendoPeriodSnapshot(
+        login="aait-lac",
+        week_start="2026-12-20",
+        week_end="2026-12-25",
+        period_total_hours=24.0,
+        target_hours=30.0,
+        today_hours=1.0,
+        today_session_active=True,
+        daily=tuple(
+            AttendoDayEntry(date_iso=f"2026-12-{d:02d}", hours=4.8, counted=True)
+            for d in range(21, 26)
+        ),
+        synced_at_ts=sat_now - 5,
+    )
+    st_sat = build_dashboard_state(now_ts=sat_now, username="aait-lac", sessions=[], config=AppConfig(off_weekdays=(5, 6)), attendo=att_sat)
+    assert st_sat.active_workdays_left == 1
+    assert st_sat.daily_target_sec == 6 * 3600
+    sat_node = next(n for n in st_sat.day_nodes if n.date_iso == "2026-12-26")
+    assert sat_node.status == "active"
+
+
+def test_restaurant_badge_7_of_7_off_day_merge_and_over_30h_continuation():
+    # Case 1: Chosen free Sunday (Dec 20) with logged 2h, NO restaurant badge -> skipped from 7/7,
+    # still counts toward 30h across Mon..Fri (5 workdays left -> 28h / 5 = 5h36m/d), Today merged!
+    sun = ts(2026, 12, 20, 15, 0)
+    att_unbadged = AttendoPeriodSnapshot(
+        login="aait-lac",
+        week_start="2026-12-20",
+        week_end="2026-12-20",
+        period_total_hours=0.0,
+        target_hours=30.0,
+        today_hours=2.0,
+        today_session_active=True,
+        daily=(),
+        meal_badged_dates=("2026-12-19",),  # Today Dec 20 is NOT badged
+        synced_at_ts=sun - 5,
+    )
+    st_unbadged = build_dashboard_state(
+        now_ts=sun, username="aait-lac", sessions=[], config=AppConfig(off_weekdays=(5, 6)), attendo=att_unbadged
+    )
+    assert st_unbadged.today_badged is False
+    assert st_unbadged.is_off_day is True
+    assert st_unbadged.active_work_live is True
+    assert st_unbadged.today_net_sec == 7200
+    assert st_unbadged.period_net_hours == 2.0
+    assert st_unbadged.active_workdays_left == 5  # Mon..Fri workdays (Sat/Sun chosen off -> finish in 5 days)
+    assert st_unbadged.daily_pace_sec == int(round((28.0 / 5) * 3600))
+    sun_node = next(n for n in st_unbadged.day_nodes if n.date_iso == "2026-12-20")
+    assert sun_node.is_today is True
+    assert sun_node.status == "off_day"
+    assert sun_node.hours == 2.0
+
+    # Case 2: Same Sunday, user DID badge at restaurant -> counts as 1 of 7/7!
+    att_badged = AttendoPeriodSnapshot(
+        login="aait-lac",
+        week_start="2026-12-20",
+        week_end="2026-12-20",
+        period_total_hours=0.0,
+        target_hours=30.0,
+        today_hours=2.0,
+        today_session_active=True,
+        daily=(),
+        meal_badged_dates=("2026-12-19", "2026-12-20"),
+        synced_at_ts=sun - 5,
+    )
+    st_badged = build_dashboard_state(
+        now_ts=sun, username="aait-lac", sessions=[], config=AppConfig(off_weekdays=(5, 6)), attendo=att_badged
+    )
+    assert st_badged.today_badged is True
+    assert st_badged.is_off_day is False
+    assert st_badged.status == "active"
+
+    # Case 3: Over 30h continues counting cleanly without stopping (34.5h total -> +4.5h overtime)
+    tue = ts(2026, 12, 22, 16, 0)
+    att_over30 = AttendoPeriodSnapshot(
+        login="aait-lac",
+        week_start="2026-12-20",
+        week_end="2026-12-21",
+        period_total_hours=28.0,
+        target_hours=30.0,
+        today_hours=6.5,
+        today_session_active=True,
+        daily=(AttendoDayEntry(date_iso="2026-12-21", hours=28.0, counted=True),),
+        meal_badged_dates=("2026-12-21", "2026-12-22"),
+        synced_at_ts=tue - 5,
+    )
+    st_over30 = build_dashboard_state(
+        now_ts=tue, username="aait-lac", sessions=[], config=AppConfig(), attendo=att_over30
+    )
+    assert round(st_over30.period_net_hours, 2) == 34.50
+    assert round(st_over30.overtime_hours, 2) == 4.50
+    assert round(st_over30.period_progress, 2) == 1.15
+    assert st_over30.today_net_sec == int(round(6.5 * 3600))
+    assert st_over30.status == "done"
+
+    # Case 4: Mid-week starter (Wed Dec 16) who skipped Sat 19 & Sun 20 unbadged -> Mon Dec 21 has 4 workdays left (Mon..Thu)
+    mon21 = ts(2026, 12, 21, 10, 0)
+    att_wed = AttendoPeriodSnapshot(
+        login="student-b",
+        week_start="2026-12-16",
+        week_end="2026-12-18",
+        period_total_hours=15.0,
+        target_hours=30.0,
+        today_hours=1.0,
+        today_session_active=True,
+        daily=(
+            AttendoDayEntry(date_iso="2026-12-16", hours=5.0, counted=True),
+            AttendoDayEntry(date_iso="2026-12-17", hours=5.0, counted=True),
+            AttendoDayEntry(date_iso="2026-12-18", hours=5.0, counted=True),
+        ),
+        synced_at_ts=mon21 - 5,
+    )
+    st_wed = build_dashboard_state(
+        now_ts=mon21, username="student-b", sessions=[], config=AppConfig(off_weekdays=(5, 6)), attendo=att_wed
+    )
+    assert st_wed.period_end_iso == "2026-12-24"
+    assert st_wed.active_workdays_left == 4  # Mon 21, Tue 22, Wed 23, Thu 24
+    assert st_wed.daily_target_sec == int(round((15.0 / 4) * 3600))
+
+
+def test_default_no_off_days_and_24h_daily_cap_when_six_days_off(tmp_path):
+    # Default config must NOT pre-select any weekdays as Off-Days
+    assert AppConfig().off_weekdays == ()
+
+    # Marking 6 days off leaves 1 active workday with 30h remaining -> capped at 24h (never shows 30h in 1 day!)
+    now = ts(2026, 12, 22, 10, 0)
+    six_off = (0, 2, 3, 4, 5, 6)  # Everything except Tuesday (weekday 1)
+    att = AttendoPeriodSnapshot(
+        login="aait-lac",
+        week_start="2026-12-21",
+        week_end="2026-12-21",
+        period_total_hours=0.0,
+        target_hours=30.0,
+        today_hours=0.0,
+        daily=(),
+        synced_at_ts=now - 5,
+    )
+    st = build_dashboard_state(
+        now_ts=now,
+        username="aait-lac",
+        sessions=[],
+        config=AppConfig(off_weekdays=six_off),
+        attendo=att,
+    )
+    assert st.active_workdays_left == 1
+    assert st.daily_target_sec == 24 * 3600
+    assert st.daily_pace_sec == 24 * 3600
+
+    # Config loader rejects all-7 off_weekdays and clamps manual_daily_minutes <= 1440
+    cfg_path = tmp_path / "config.json"
+    save_config(AppConfig(off_weekdays=(0, 1, 2, 3, 4, 5, 6), manual_daily_minutes=2000), cfg_path)
+    loaded = load_config(cfg_path)
+    assert len(loaded.off_weekdays) == 6
+    assert loaded.manual_daily_minutes == 1440

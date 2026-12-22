@@ -1392,8 +1392,11 @@ class PreferencesWindow(Gtk.Window):
             row.set_sensitive(rem_on)
             row.set_opacity(1.0 if rem_on else 0.42)
 
-    def _on_days_changed(self, _chk: Gtk.CheckButton) -> None:
+    def _on_days_changed(self, chk: Gtk.CheckButton) -> None:
         sel = tuple(i for i, c in enumerate(self._day_checks) if c.get_active())
+        if len(sel) >= 7:
+            chk.set_active(False)
+            return
         self._update(off_weekdays=sel)
 
     def _on_skip_today(self, sw: Gtk.Switch, _p) -> None:

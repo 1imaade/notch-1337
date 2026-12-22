@@ -153,6 +153,10 @@ def test_parse_attendo_prefers_active_period_over_older_first_entry():
                 "host": "c2r9p3",
                 "observedAt": "2026-12-15T04:13:20.000Z",
             },
+            "meals": [
+                {"date": "2026-12-14", "breakfast": False, "lunch": True, "dinner": False},
+                {"date": "2026-12-15", "breakfast": False, "lunch": False, "dinner": False},
+            ],
         }
     )
     html = f"<script>self.__next_f.push([1, {json.dumps('1:' + payload)}])</script>"
@@ -163,6 +167,7 @@ def test_parse_attendo_prefers_active_period_over_older_first_entry():
     assert snap.today_session_active is True
     assert snap.today_additional_hours == 0.10
     assert snap.today_session_host == "c2r9p3"
+    assert snap.meal_badged_dates == ("2026-12-14",)
     assert len(snap.all_daily) == 2
 
 

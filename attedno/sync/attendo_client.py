@@ -37,6 +37,7 @@ _LOGTIME_CLAIM_RE = re.compile(r'"logtimeToClaim"\s*:\s*(\d+(?:\.\d+)?)')
 _LEVEL_RE = re.compile(r'"level"\s*:\s*(\d+(?:\.\d+)?)')
 _TODAY_SESSION_RE = re.compile(r'"todaySession"\s*:\s*(\{[^{}]*\})')
 _INITIAL_NOW_RE = re.compile(r'"initialNow"\s*:\s*(\d{10,16})')
+_MEAL_ARRAY_RE = re.compile(r'"meals"\s*:\s*(\[\s*\{.*?\}\s*\])', re.DOTALL)
 
 
 def _parse_iso_timestamp(raw: str) -> float:
@@ -244,6 +245,22 @@ def parse_attendo_profile_html(html: str, synced_at_ts: float | None = None) -> 
 
     all_daily_entries = tuple(all_daily_map[k] for k in sorted(all_daily_map))
 
+    meal_badged_set: set[str] = set()
+    meals_m = _MEAL_ARRAY_RE.search(stream)
+    if meals_m:
+        try:
+            meals_list = json.loads(meals_m.group(1))
+            if isinstance(meals_list, list):
+                for m_item in meals_list:
+                    if not isinstance(m_item, dict):
+                        continue
+                    d_iso = str(m_item.get("date") or "")[:10]
+                    if d_iso and (m_item.get("breakfast") or m_item.get("lunch") or m_item.get("dinner")):
+                        meal_badged_set.add(d_iso)
+        except (ValueError, TypeError):
+            pass
+    meal_badged_dates = tuple(sorted(meal_badged_set))
+
     if not login and not week_start:
         raise ValueError("Unable to locate Attendo profile payload in HTML")
 
@@ -267,6 +284,7 @@ def parse_attendo_profile_html(html: str, synced_at_ts: float | None = None) -> 
         today_session_host=today_session_host,
         today_observed_at_ts=today_observed_at_ts,
         all_daily=all_daily_entries,
+        meal_badged_dates=meal_badged_dates,
     )
 
 

@@ -1646,8 +1646,8 @@ class NotchWindow(Gtk.Window):
     def update_state(self, state: DashboardState, config: AppConfig) -> None:
         lang = config.language
         self._e_shell.set_direction(Gtk.TextDirection.RTL if is_rtl(lang) else Gtk.TextDirection.LTR)
-        pct = int(round(min(1.0, state.daily_progress) * 100)) if not state.is_off_day else 0
-        p_pct = int(round(min(1.0, state.period_progress) * 100))
+        pct = int(round(min(1.0, state.daily_progress) * 100)) if not state.is_off_day else (100 if state.today_net_sec > 0 else 0)
+        p_pct = int(round(state.period_progress * 100))
         status_txt = tr(
             lang,
             {
@@ -1658,11 +1658,24 @@ class NotchWindow(Gtk.Window):
                 "offline": "offline",
             }.get(state.status, "on_track"),
         )
-        dot_hex = (
-            "#F5B041"
-            if state.status == "locked"
-            else ("#34D399" if state.status in ("active", "done") else "#94A3B8")
-        )
+        if state.is_off_day:
+            if state.is_locked:
+                status_txt = f"{status_txt} · Paused"
+                dot_hex = "#F5B041"
+            elif state.active_work_live:
+                status_txt = f"{status_txt} · Logging"
+                dot_hex = "#34D399"
+            elif state.today_net_sec > 0:
+                status_txt = f"{status_txt} · +{format_hm_compact(state.today_net_sec)}"
+                dot_hex = "#F5B041"
+            else:
+                dot_hex = "#94A3B8"
+        else:
+            dot_hex = (
+                "#F5B041"
+                if state.status == "locked"
+                else ("#34D399" if state.status in ("active", "done") else "#94A3B8")
+            )
 
         eta_part = (
             "Paused · Unlock to resume"
@@ -1679,20 +1692,23 @@ class NotchWindow(Gtk.Window):
             f"{status_txt} <span foreground='{dot_hex}'>●</span>{(' · ends ' + state.eta_clock) if (state.eta_clock and not state.is_locked and not state.is_off_day) else ''}"
         )
         self._e_clock.set_text(format_hms(state.today_net_sec))
-        bar_right = (
-            "Paused"
-            if state.is_locked
-            else (
-                "Off Day"
-                if state.is_off_day
-                else ("Goal Reached" if state.daily_reached else f"{format_hm_compact(state.daily_remaining_sec)} left")
+        if state.is_locked:
+            bar_right = "Off Day · Paused" if state.is_off_day else "Paused"
+        elif state.is_off_day:
+            bar_right = (
+                f"Off Day · +{format_hm_compact(state.today_net_sec)}"
+                if state.today_net_sec > 0
+                else "Off Day"
             )
-        )
+        elif state.overtime_hours > 0.01:
+            bar_right = f"30h+ · +{format_hours_hm(state.overtime_hours)}"
+        elif state.daily_reached:
+            bar_right = "Goal Reached"
+        else:
+            bar_right = f"{format_hm_compact(state.daily_remaining_sec)} left"
         self._today_capsule.set_data(state.daily_progress, "Today", bar_right)
         if state.is_locked:
             self._e_credit_line.set_markup("<span foreground='#F5B041'>● Paused</span>")
-        elif state.is_off_day:
-            self._e_credit_line.set_text("Off Day")
         elif state.attendo_linked and (state.attendo_recorded_today_sec > 0 or state.attendo_additional_today_sec > 0):
             rec_txt = format_hm_compact(state.attendo_recorded_today_sec)
             if state.attendo_additional_today_sec > 0:
@@ -1701,6 +1717,8 @@ class NotchWindow(Gtk.Window):
                 )
             else:
                 self._e_credit_line.set_text(f"Recorded {rec_txt}")
+        elif state.is_off_day and state.today_net_sec == 0:
+            self._e_credit_line.set_text("Off Day")
         elif state.today_locked_sec > 0:
             self._e_credit_line.set_text(f"Locked {format_hm_compact(state.today_locked_sec)}")
         elif state.current_session_net_sec > 0:
@@ -1718,13 +1736,20 @@ class NotchWindow(Gtk.Window):
             self._e_off_btn.set_label("Off Day")
 
         # Week Tab (Today Pace Goal + Tick-Ruler + Period Capsule Bar + Interactive Week)
-        if state.is_off_day:
-            self._rn_meta.set_text("Off Day")
+        if state.overtime_hours > 0.01:
+            self._rn_meta.set_text(f"{state.period_target_hours:.0f}h+ · +{format_hours_hm(state.overtime_hours)}")
+            ruler_target_h = max(1.0, state.today_net_sec / 3600.0)
+        elif state.is_off_day:
+            self._rn_meta.set_text(
+                f"Off Day · +{format_hm_compact(state.today_net_sec)}"
+                if state.today_net_sec > 0
+                else "Off Day"
+            )
+            ruler_target_h = max(1.0, state.today_net_sec / 3600.0)
         else:
             self._rn_meta.set_text(f"Goal: {format_hm_compact(state.daily_required_sec)}")
-        self._tick_ruler.set_data(
-            state.daily_progress, state.status, max(1.0, state.daily_required_sec / 3600.0)
-        )
+            ruler_target_h = max(1.0, state.daily_required_sec / 3600.0)
+        self._tick_ruler.set_data(state.daily_progress, state.status, ruler_target_h)
         self._capsule_bar.set_data(
             state.period_progress,
             "Period",
@@ -1766,13 +1791,16 @@ class NotchWindow(Gtk.Window):
             f"<span foreground='#F5B041'>●</span> Period {p_pct}%  ·  <span foreground='#E05CE0'>●</span> Today {pct}%"
         )
         self._st_net[1].set_text(format_hours_hm(state.period_net_hours))
-        pace_txt = (
-            f"{format_hm_compact(state.daily_pace_sec)}/d"
-            if state.period_remaining_hours > 0.01
-            else "Target Met"
-        )
+        if state.overtime_hours > 0.01:
+            pace_txt = f"+{format_hours_hm(state.overtime_hours)} extra"
+        elif state.period_remaining_hours > 0.01:
+            pace_txt = f"{format_hm_compact(state.daily_pace_sec)}/d"
+        else:
+            pace_txt = "Target Met"
         self._st_cred[1].set_text(pace_txt)
-        self._st_rem[1].set_text(format_hours_hm(state.period_remaining_hours))
+        self._st_rem[1].set_text(
+            "Met ✓" if state.period_remaining_hours <= 0.01 else format_hours_hm(state.period_remaining_hours)
+        )
 
         # Right Sessions (only rebuild widgets when displayed data changes to avoid 1Hz lag)
         self._rs_summary.set_text(

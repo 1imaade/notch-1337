@@ -507,7 +507,7 @@ class TopBarPillWindow(Gtk.Window):
             if state.status == "locked":
                 eta_text = "LOCKED"
             elif state.status == "done":
-                eta_text = "DONE"
+                eta_text = "DONE" if state.period_remaining_hours <= 0.01 else "DAY ✓"
             elif state.status == "off_day":
                 eta_text = "OFF"
             elif state.eta_clock:

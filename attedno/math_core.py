@@ -133,32 +133,124 @@ def _is_attendo_period_active(
     return counted_days < 7 and 0 < (today_d - we_d).days <= 14
 
 
+def _project_period_end(
+    start_from: date,
+    remaining_needed: int,
+    config: AppConfig | None,
+    *,
+    today_d: date | None = None,
+    active_today: bool = False,
+) -> str:
+    """Advance from `start_from` until `remaining_needed` non-off workdays are found."""
+    cur = start_from
+    found = 0
+    last_d = start_from
+    for _ in range(21):
+        is_active_today = active_today and today_d is not None and cur == today_d
+        off = False if is_active_today else (is_day_off(cur, config) if config is not None else False)
+        if not off:
+            found += 1
+            last_d = cur
+            if found >= remaining_needed:
+                break
+        cur += timedelta(days=1)
+    return last_d.isoformat()
+
+
+def _first_workday_from(
+    start_d: date,
+    config: AppConfig | None,
+    *,
+    uncounted_dates: set[str] | None = None,
+    today_d: date | None = None,
+    active_today: bool = False,
+) -> date:
+    """Return the first active non-off day at or after `start_d`."""
+    cur = start_d
+    for _ in range(14):
+        iso = cur.isoformat()
+        if uncounted_dates and iso in uncounted_dates:
+            cur += timedelta(days=1)
+            continue
+        is_active_today = active_today and today_d is not None and cur == today_d
+        off = False if is_active_today else (is_day_off(cur, config) if config is not None else False)
+        if not off:
+            return cur
+        cur += timedelta(days=1)
+    return start_d
+
+
 def infer_period_bounds(
     today_d: date,
     attendo: AttendoPeriodSnapshot | None,
     period_start_weekday: int,
     config: AppConfig | None = None,
+    *,
+    active_today: bool = False,
 ) -> tuple[str, str]:
-    """Determine active period bounds (start_iso, end_iso), extending open <7-counted-day periods."""
+    """Determine active period bounds (start_iso, end_iso) for the 7-day period window."""
     today_iso = today_d.isoformat()
     if _is_attendo_period_active(attendo, today_d):
         assert attendo is not None
-        if attendo.week_end >= today_iso:
+        counted_total = sum(1 for d in attendo.daily if d.counted)
+        try:
+            ws_d = date.fromisoformat(attendo.week_start)
+            we_d = date.fromisoformat(attendo.week_end)
+            span_days = (we_d - ws_d).days + 1
+        except ValueError:
+            ws_d = today_d
+            span_days = 0
+        if attendo.week_end >= today_iso and (counted_total >= 7 or span_days >= 7):
             return attendo.week_start, attendo.week_end
+
+        counted_dates = sorted(d.date_iso for d in attendo.daily if d.counted)
+        if counted_dates:
+            anchor_start = date.fromisoformat(counted_dates[0])
+        else:
+            uncounted = {d.date_iso for d in attendo.daily if not d.counted}
+            anchor_start = _first_workday_from(
+                ws_d,
+                config,
+                uncounted_dates=uncounted,
+                today_d=today_d,
+                active_today=active_today,
+            )
+
+        counted_before_today = sum(
+            1
+            for d in attendo.daily
+            if d.counted and anchor_start.isoformat() <= d.date_iso < today_iso
+        )
+        days_elapsed = max(0, (today_d - anchor_start).days)
+        past_uncounted = max(0, days_elapsed - counted_before_today)
+        week_window_end = anchor_start + timedelta(days=6 + past_uncounted)
+        if today_d <= week_window_end:
+            return attendo.week_start, week_window_end.isoformat()
+
         counted_done = sum(1 for d in attendo.daily if d.counted and d.date_iso < today_iso)
-        remaining_needed = max(1, 7 - counted_done)
-        cur = today_d
-        found = 0
-        last_d = today_d
-        for _ in range(21):
-            off = is_day_off(cur, config) if config is not None else False
-            if not off:
-                found += 1
-                last_d = cur
-                if found >= remaining_needed:
-                    break
-            cur += timedelta(days=1)
-        return attendo.week_start, last_d.isoformat()
+        return attendo.week_start, _project_period_end(
+            today_d,
+            max(1, 7 - counted_done),
+            config,
+            today_d=today_d,
+            active_today=active_today,
+        )
+    if attendo and attendo.week_end:
+        try:
+            we_d = date.fromisoformat(attendo.week_end)
+        except ValueError:
+            we_d = None
+        if we_d is not None and 0 < (today_d - we_d).days <= 14:
+            # Previous 7/7 period just closed recently; new period starts the day after its end.
+            start_d = we_d + timedelta(days=1)
+            anchor_start = _first_workday_from(
+                start_d,
+                config,
+                today_d=today_d,
+                active_today=active_today,
+            )
+            end_d = max(anchor_start + timedelta(days=6), today_d)
+            return start_d.isoformat(), end_d.isoformat()
     delta = (today_d.weekday() - period_start_weekday) % 7
     start_d = today_d - timedelta(days=delta)
     end_d = start_d + timedelta(days=6)
@@ -290,9 +382,45 @@ def build_dashboard_state(
             fused_net = max(local_net, att_live_sec)
         fused_gross = fused_net + local_locked
 
+    # Determine active work status, restaurant badge status, and off-day handling
+    attendo_meal_badged_dates = set(attendo.meal_badged_dates) if attendo else set()
+    if today_iso in attendo_meal_badged_dates or (
+        today_iso in attendo_daily_entries and attendo_daily_entries[today_iso].counted
+    ):
+        today_badged: bool | None = True
+    elif attendo and attendo_same_day and attendo.meal_badged_dates:
+        today_badged = False
+    else:
+        today_badged = None
+
+    is_remote_attendo_active = bool(
+        attendo
+        and attendo_same_day
+        and attendo.today_session_active
+        and (att_anchor_ts <= 0 or (now_ts - att_anchor_ts) <= 900)
+    )
+    active_work_live = (live_session is not None) or is_remote_attendo_active
+    today_explicitly_skipped = today_iso in config.skipped_dates
+    today_off_raw = is_day_off(today_d, config)
+    # Restaurant badge on a chosen weekend free day counts Today in 7/7.
+    # Unbadged free/off-day skips Today from 7/7 while still counting all logged hours toward 30h.
+    working_on_weekend = (
+        today_off_raw
+        and (not today_explicitly_skipped)
+        and (
+            (today_badged is True)
+            or (today_badged is None and active_work_live)
+        )
+    )
+    today_off = False if working_on_weekend else today_off_raw
+
     # Period Bounds & Prior Days Fusion
     period_start_iso, period_end_iso = infer_period_bounds(
-        today_d, attendo, config.period_start_weekday, config
+        today_d,
+        attendo,
+        config.period_start_weekday,
+        config,
+        active_today=working_on_weekend,
     )
     period_dates = date_range_inclusive(period_start_iso, period_end_iso)
 
@@ -326,13 +454,57 @@ def build_dashboard_state(
             day_nodes.append(DayNodeState(index=idx, date_iso=d_iso, hours=hrs, status=node_status))
         elif d == today_d:
             today_hrs_credit = fused_net / 3600.0
-            node_status = "off_day" if off else "active"
+            node_status = "off_day" if today_off else "active"
             day_nodes.append(
-                DayNodeState(index=idx, date_iso=d_iso, hours=today_hrs_credit, status=node_status)
+                DayNodeState(
+                    index=idx,
+                    date_iso=d_iso,
+                    hours=today_hrs_credit,
+                    status=node_status,
+                    is_today=True,
+                )
             )
         else:
             node_status = "off_day" if off else "future"
             day_nodes.append(DayNodeState(index=idx, date_iso=d_iso, hours=0.0, status=node_status))
+
+    # Anchor the 7-day "This Week" strip to the first badged/counted day (not leading uncounted days
+    # like an unbadged Sunday), while still keeping all logged hours from leading uncounted days
+    # in prior_hours / period_net_hours / week_net_sec.
+    counted_dates = sorted(d.date_iso for d in attendo.daily if d.counted) if (attendo and attendo_period_active) else []
+    if counted_dates:
+        display_week_start_iso = min(counted_dates[0], today_iso)
+    else:
+        uncounted_dates = {d.date_iso for d in attendo.daily if not d.counted} if (attendo and attendo_period_active) else set()
+        first_active = next(
+            (
+                d.isoformat()
+                for d in period_dates
+                if d.isoformat() not in uncounted_dates
+                and ((d == today_d and working_on_weekend) or not is_day_off(d, config))
+            ),
+            period_start_iso,
+        )
+        display_week_start_iso = min(first_active, today_iso)
+
+    # Keep "This Week" strip cleanly at 7 days (sliding only if today moves past day 7)
+    visible_pool = [n for n in day_nodes if n.date_iso >= display_week_start_iso]
+    if len(visible_pool) < 7 and len(day_nodes) >= 7:
+        visible_pool = day_nodes[-7:]
+    if len(visible_pool) > 7:
+        today_idx = next((i for i, n in enumerate(visible_pool) if n.date_iso == today_iso), 0)
+        start_slice = 0 if today_idx < 7 else min(len(visible_pool) - 7, today_idx - 6)
+        visible_pool = visible_pool[start_slice : start_slice + 7]
+    day_nodes = [
+        DayNodeState(
+            index=i + 1,
+            date_iso=n.date_iso,
+            hours=n.hours,
+            status=n.status,
+            is_today=n.is_today,
+        )
+        for i, n in enumerate(visible_pool)
+    ]
 
     period_target_hours = (
         attendo.target_hours if (attendo and attendo.target_hours > 0) else config.period_target_hours
@@ -341,58 +513,64 @@ def build_dashboard_state(
     period_net_hours = prior_hours + today_period_contribution_hours
     period_progress = (period_net_hours / period_target_hours) if period_target_hours > 0 else 1.0
     period_remaining_hours = max(0.0, period_target_hours - period_net_hours)
+    overtime_hours = max(0.0, period_net_hours - period_target_hours) if period_target_hours > 0 else 0.0
+    period_goal_met = period_target_hours > 0 and period_net_hours >= period_target_hours
 
-    # Dynamic Daily Target & ETA Pacing (exact Attendo decimal math)
-    is_remote_attendo_active = bool(
-        attendo
-        and attendo_same_day
-        and attendo.today_session_active
-        and (att_anchor_ts <= 0 or (now_ts - att_anchor_ts) <= 900)
-    )
-    active_work_live = (live_session is not None) or is_remote_attendo_active
-
-    today_explicitly_skipped = today_iso in config.skipped_dates
-    today_off_raw = is_day_off(today_d, config)
-    # If today is a passive weekend off-day (not explicitly skipped) and the user is actively logged in,
-    # treat today as an active working day so pacing and ETA stay useful.
-    working_on_weekend = today_off_raw and (not today_explicitly_skipped) and active_work_live
-    today_off = False if working_on_weekend else today_off_raw
-
+    # Dynamic Daily Target & ETA Pacing (exact Attendo decimal math, capped at 24h physical day)
+    max_daily_sec = 24 * 3600
     active_days_left = sum(
         1 for d in period_dates if d >= today_d and ((d == today_d and working_on_weekend) or not is_day_off(d, config))
     )
     future_workdays = sum(1 for d in period_dates if d > today_d and not is_day_off(d, config))
-    if today_off:
+    remaining_period_before_today = max(0.0, period_target_hours - prior_hours)
+    if today_off or period_goal_met:
         daily_target_sec = 0
     elif config.target_mode == "manual":
-        daily_target_sec = config.manual_daily_minutes * 60
+        daily_target_sec = min(max_daily_sec, max(0, config.manual_daily_minutes * 60))
     else:
-        remaining_period_before_today = max(0.0, period_target_hours - prior_hours)
         if active_days_left <= 0:
-            daily_target_sec = int(round(remaining_period_before_today * 3600))
+            daily_target_sec = min(max_daily_sec, int(round(remaining_period_before_today * 3600)))
         else:
-            daily_target_sec = int(round((remaining_period_before_today / active_days_left) * 3600))
+            daily_target_sec = min(
+                max_daily_sec,
+                int(round((remaining_period_before_today / active_days_left) * 3600)),
+            )
 
     daily_required_sec, daily_remaining_sec, daily_reached = attendo_remaining_seconds(
         fused_net, daily_target_sec
     )
+    if period_goal_met:
+        daily_remaining_sec = 0
+        daily_reached = True
     daily_minutes_left = math.ceil(daily_remaining_sec / 60) if daily_remaining_sec > 0 else 0
     if daily_required_sec > 0:
         daily_progress = fused_net / daily_required_sec
     else:
-        daily_progress = 1.0 if not today_off else 0.0
+        daily_progress = 1.0 if (not today_off or period_goal_met) else 0.0
 
     credited_today_h = attendo_recorded_hours(fused_net)
     next_hour_threshold = attendo_required_seconds((credited_today_h + 1) * 3600)
     next_hour_credit_sec = max(0, next_hour_threshold - fused_net) if not today_off else 0
 
     remaining_period_sec = max(0, int(round(period_remaining_hours * 3600)))
-    if daily_reached and future_workdays > 0:
-        daily_pace_sec = remaining_period_sec // future_workdays
+    if period_goal_met or remaining_period_sec == 0:
+        daily_pace_sec = 0
+    elif today_off or daily_reached:
+        daily_pace_sec = min(
+            max_daily_sec,
+            remaining_period_sec // future_workdays
+            if future_workdays > 0
+            else remaining_period_sec,
+        )
+    elif config.target_mode == "auto" and daily_target_sec > 0:
+        daily_pace_sec = daily_target_sec
     elif active_days_left > 0:
-        daily_pace_sec = remaining_period_sec // active_days_left
+        daily_pace_sec = min(
+            max_daily_sec,
+            int(round((remaining_period_before_today / active_days_left) * 3600)),
+        )
     else:
-        daily_pace_sec = remaining_period_sec
+        daily_pace_sec = min(max_daily_sec, remaining_period_sec)
 
     # Status classification
     status: TrackingStatus
@@ -400,7 +578,7 @@ def build_dashboard_state(
         status = "off_day"
     elif is_locked:
         status = "locked"
-    elif daily_reached and (daily_target_sec > 0 or (period_target_hours > 0 and period_net_hours >= period_target_hours)):
+    elif daily_reached and (daily_target_sec > 0 or period_goal_met):
         status = "done"
     elif active_work_live:
         status = "active"
@@ -411,8 +589,15 @@ def build_dashboard_state(
     if active_work_live and not is_locked and not daily_reached and daily_remaining_sec > 0 and not today_off:
         eta_clock = format_eta_clock(now_ts + daily_remaining_sec)
 
-    # Week & Month aggregates (prefer Attendo net daily history over gross Intra)
-    week_start_d = today_d - timedelta(days=today_d.weekday())
+    # Week & Month aggregates (anchor Week to the student's actual period start, not always Monday)
+    try:
+        parsed_period_start = date.fromisoformat(period_start_iso)
+    except ValueError:
+        parsed_period_start = today_d
+    if parsed_period_start <= today_d:
+        week_start_d = parsed_period_start
+    else:
+        week_start_d = today_d - timedelta(days=(today_d.weekday() - config.period_start_weekday) % 7)
     week_start_ts, _ = day_bounds_ts(week_start_d)
     _, _, local_week_net = compute_window_totals(sessions, week_start_ts, now_ts, now_ts)
 
@@ -504,4 +689,7 @@ def build_dashboard_state(
         idle_seconds=idle_seconds,
         attendo_recorded_today_sec=att_recorded_today_sec,
         attendo_additional_today_sec=att_additional_today_sec,
+        today_badged=today_badged,
+        active_work_live=active_work_live,
+        overtime_hours=overtime_hours,
     )
